@@ -637,7 +637,7 @@ void test_TC_REQUEST_HK_LIVE_replies_housekeeping(void)
         if (i == 0 || i == 1 || i == 2 || i == 6) continue;
         TEST_ASSERT_EQUAL_HEX8_MESSAGE(0x00, body[i], "unimplemented HK field is not 0");
     }
-    TEST_ASSERT_EQUAL_INT(FAKE_OBDH_READ, fake_obdh_call_at(0).op);
+    TEST_ASSERT_EQUAL_INT(FAKE_OBDH_READ_OLD, fake_obdh_call_at(0).op);
     TEST_ASSERT_EQUAL_HEX32(CURRENT_STATE_ADDR, fake_obdh_call_at(0).addr);
 }
 

@@ -62,12 +62,12 @@ test/
   mocks/
     stubs_hal/              stm32l4xx_hal.h (handle typedefs, HAL_IWDG_Refresh), empty stm32l476xx.h
     stubs_rtos/             FreeRTOS.h task.h queue.h semphr.h event_groups.h timers.h (declarations only)
-    stubs_project/flash.h   minimal flash map, shadows the real flash.h ONLY for test_ht_handling
+    stubs_project/flash.h   shadows the real flash.h ONLY for test_ht_handling; HT geometry comes from the real flash_map.h
     fake_rtos.c/.h          single-threaded FreeRTOS fake + control/inspection API
     fake_hal.c/.h           peripheral handle instances (hiwdg, huart4, ...) + IWDG refresh counter
     fake_clock.c/.h         clock_* / periph_* fakes with call counters
-    fake_obdh_requests.c/.h obdh_*_request over a 1 MB RAM flash image + call log (replaces the OBDH requests)
-    fake_flash_driver.c/.h  flash_read/write/program/erase_page over a 1 MB RAM image, same rules as flash.c
+    fake_obdh_requests.c/.h obdh_*_request (region + offset, old map, param) over a 1 MB RAM flash image + call log; same range rules as flash.c
+    fake_flash_driver.c/.h  flash_read/program/erase_page (region + offset), flash_write/read_old (old map) over a 1 MB RAM image, same rules as flash.c; param_store_write stub
                             (used by test_obdh, where the real OBDH task and requests are under test)
     fake_comms_env.c/.h     what tc_handler.c calls outside itself: comms TX/RX queues, RTC time, beacon period,
                             ARQ begin/arm, MCU sensors, radio configuration (+ fake_radio_last_config()).
@@ -102,7 +102,7 @@ Naming: `fake_*` is a working, simplified implementation with a control/inspecti
 | `test_state_machine` | obc | state to frequency, boot task sets, transitions | state_machine.c, task_management.c, health.c + notifications.c | R, stub_task_entries, sim_tasks, fake_clock, fake_obdh_requests |
 | `test_comms_frame` | comms | SHA-256/HMAC known answers, air frame encode/decode, dedup ring | auth.c + frame.c, dedup.c | R |
 | `test_health` | obc | software watchdog: period timing (incl. tick wraparound), missing kicks, grace period, IWDG refresh | health.c | R |
-| `test_obdh` | obdh | OBDH-mediated flash: client requests → OBDH task → flash driver → reply on index 1; queue full, pause/resume | obdh.c, obdh_requests.c, task_management.c, health.c + notifications.c | R, stub_task_entries, fake_flash_driver |
+| `test_obdh` | obdh | OBDH-mediated flash: client requests → OBDH task → flash driver → reply on index 1; queue full, pause/resume, region guard, write-once unit data, old-map reads, parameter writes | obdh.c, obdh_requests.c, task_management.c, health.c + notifications.c | R, stub_task_entries, fake_flash_driver |
 | `test_tc_handler` | comms | **Telecommand catalogue**: one `test_TC_<NAME>_...` per TC_ID. Checks which task is notified, what is written to flash, which TM/NACK is queued, and ARQ/beacon/RTC effects. Also checks that all 256 ids are either handled or NACKed | tc_handler.c, lora_cfg.c, tm_builder.c, task_management.c, health.c + notifications.c, frame.c, auth.c | R, stub_task_entries, fake_obdh_requests, fake_comms_env |
 | `test_lora_cfg` | comms | LoRa configuration: boot defaults, parse, staged commit, commit at time, auto-revert, BUSY windows, BW map, time-on-air golden values, `ack_timeout_ms` | lora_cfg.c + timing.c | R, fake_comms_env |
 | `test_obc` | obc | `setup_obc()` (OBDH queue, IWDG + health period, boot task sets, boot time persisted) and `process_obc()` (exit bits, 2 s idle, other bits ignored) | obc.c, state_machine.c, task_management.c, health.c + notifications.c | R, stub_task_entries, sim_tasks, fake_clock, fake_obdh_requests (+ suite-local `obdh_queue_handle`, `time_get_unix`) |

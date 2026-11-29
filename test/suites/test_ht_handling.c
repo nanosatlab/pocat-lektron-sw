@@ -12,11 +12,17 @@
  *     flash when it is full;
  *   - the private helpers `ht_store_block()` and `ht_account_page_erase()`.
  *
- * **Geometry used by these tests** (from mocks/stubs_project/flash.h)
- * - HT region: 0x2000 bytes (8 KB) at 0x080FE000.
- * - The region holds 64 slots of 128 bytes, in 4 flash pages of 2 KB (16 slots
- *   per page).
+ * **Geometry used by these tests** (from include/utils/flash_map.h, via ht_handling.h)
+ * - HT region: `FLASH_REGION_HT`, `FLASH_HT_SIZE` bytes (64 KB today).
+ * - The region holds `HT_NUM_SLOTS` slots of 128 bytes (512 today), in 2 KB
+ *   flash pages of `HT_SLOTS_PER_PAGE` = 16 slots each.
  * - Each slot is a 12-byte header followed by 116 bytes of payload.
+ * - The tests are written in terms of `HT_NUM_SLOTS` and `HT_SLOTS_PER_PAGE`,
+ *   so they keep testing the same cases (last slot, page boundaries, full
+ *   queue) if the region size changes. They were written for the old 8 KB
+ *   region (64 slots); some comments use that case as the example.
+ *
+ * Shorthands used below: `N` = `HT_NUM_SLOTS`, `P` = `HT_SLOTS_PER_PAGE`.
  *
  * **How many beacons fill a block here**
  * `mocks/mock_pocket_plus.c` replaces the real POCKET+ compressor with one
@@ -29,8 +35,9 @@
  * **How it is built** (see test/CMakeLists.txt)
  * - This suite is older than the rest and uses its own fakes (`NO_FAKES`; no
  *   fake_rtos):
- *   - `mocks/stubs_project/flash.h` replaces the real flash map, for this
- *     suite only;
+ *   - `mocks/stubs_project/flash.h` replaces the real flash.h (which pulls in
+ *     FreeRTOS), for this suite only; the HT geometry still comes from the
+ *     real flash_map.h;
  *   - `support/fake_flash_memory.c` provides `fake_flash_memory[]`, a RAM copy
  *     of the HT region, plus counters (`mock_erase_count`,
  *     `mock_program_count`) and a power-cut simulation
@@ -67,12 +74,19 @@ extern void mock_obdh_inject_error(HAL_StatusTypeDef err);
 // We include the C file directly to statically inspect variables without breaking encapsulation
 #include "ht_handling.c"
 
+/** @brief Number of slots in the queue (N in the comments). */
+#define N_SLOTS        ((int)HT_NUM_SLOTS)
+/** @brief Slots per 2 KB flash page (P in the comments). */
+#define SLOTS_PER_PAGE ((int)HT_SLOTS_PER_PAGE)
+/** @brief Index of the last slot (N - 1): writing it must wrap the pointer to 0. */
+#define LAST_SLOT      (N_SLOTS - 1)
+
 /**
  * @brief Helper: writes a valid slot header straight into the fake flash, as if a block had been stored before a reboot.
  * @details Used to prepare the flash before calling `ht_init()`. The header
  * says 5 beacons in POCKET V3 format; only the header is written, not the
  * payload.
- * @param slot_index Slot number (0..63).
+ * @param slot_index Slot number (0..N-1).
  * @param seq        Block sequence number. `ht_init()` uses it to find the oldest and newest blocks.
  * @param epoch      Unix time of the block's first beacon.
  * @param data_len   Payload bytes used. Must be 20..116, or `ht_init()` treats the slot as invalid.
@@ -140,14 +154,14 @@ void test_init_finds_correct_pointers(void) {
 
 /**
  * @brief [Objective #4] Queue full and already wrapped around: the newest block is in slot 30, the oldest in slot 31.
- * @details All 64 slots are occupied. Expected: the reading pointer is 31
+ * @details All N slots are occupied. Expected: the reading pointer is 31
  * (oldest), and the writing pointer is also 31, because the next block will
  * overwrite the oldest one.
  */
 void test_init_full_and_wrapped(void) {
-    for (int i = 0; i < 64; i++) {
-        // Slot 31 is the oldest (seq 437), Slot 30 is the newest (seq 500)
-        uint32_t seq = (i > 30) ? (437 + (i - 31)) : (437 + (64 - 31) + i);
+    for (int i = 0; i < N_SLOTS; i++) {
+        // Slot 31 is the oldest (seq 437), Slot 30 is the newest (seq 437 + N - 1)
+        uint32_t seq = (i > 30) ? (437 + (i - 31)) : (437 + (N_SLOTS - 31) + i);
         inject_slot(i, seq, 1000, 116);
     }
     ht_init();
@@ -223,7 +237,7 @@ void test_init_corrupt_middle_slot(void) {
  * ========================================================================= */
 
 /**
- * @brief [Objective #14] A flash page is erased only when the writing pointer enters it, i.e. at slots 0, 16, 32 and 48.
+ * @brief [Objective #14] A flash page is erased only when the writing pointer enters it, i.e. at slots 0, P, 2P, ... (0, 16, 32, ...).
  * @details 12 beacons flush 2 blocks, into slot 0 and slot 1. Expected:
  * - 1 erase, because entering page 0 at slot 0 uses erase+program;
  * - 2 programs in total, because slot 1 uses program only.
@@ -241,14 +255,14 @@ void test_erase_only_on_page_boundaries(void) {
 }
 
 /**
- * @brief The writing pointer goes back to slot 0 after writing the last slot (63).
- * @details Starting from writing pointer 63, one flush (6 beacons) writes
- * slot 63, and the pointer must wrap to 0, not run to 64 past the end of the
- * region.
+ * @brief The writing pointer goes back to slot 0 after writing the last slot (N - 1).
+ * @details Starting from writing pointer N - 1, one flush (6 beacons) writes
+ * the last slot, and the pointer must wrap to 0, not run to N past the end of
+ * the region.
  */
 void test_queue_wraparound(void) {
     ht_init();
-    ht_queue.writing_pointer = 63;
+    ht_queue.writing_pointer = LAST_SLOT;
     ht_queue.reading_pointer = 0;
 
     uint8_t dummy_it[HT_BEACON_SIZE] = {0};
@@ -260,23 +274,25 @@ void test_queue_wraparound(void) {
 /**
  * @brief [Objective #17] Erasing page 0 doesn't move the reading pointer when the oldest block is in another page.
  * @details
- * - Arrange: blocks occupy slots 40..62 (23 blocks, oldest in page 2), and
- *   the writing pointer is at 63.
- * - Act: 12 beacons, i.e. 2 flushes. The first writes slot 63; the second
- *   wraps to slot 0 and erases page 0 (slots 0..15), which holds no stored
+ * - Arrange: blocks occupy the 23 slots N-24..N-2 (40..62 with 64 slots;
+ *   the oldest is far from page 0), and the writing pointer is at the last
+ *   slot, N - 1.
+ * - Act: 12 beacons, i.e. 2 flushes. The first writes slot N - 1; the second
+ *   wraps to slot 0 and erases page 0 (slots 0..P-1), which holds no stored
  *   block.
- * - Expected: the reading pointer stays at 40.
+ * - Expected: the reading pointer stays at N - 24.
  */
 void test_rp_in_another_page(void) {
+    const int oldest = N_SLOTS - 24;   // 40 with 64 slots: safely outside page 0
     ht_init();
-    ht_queue.writing_pointer = 63;
-    ht_queue.reading_pointer = 40; // Safely in page 2
-    ht_queue.current_ht_count = 23; // Slots 40..62 occupied (keeps the queue state consistent with the pointers)
+    ht_queue.writing_pointer = LAST_SLOT;
+    ht_queue.reading_pointer = oldest;
+    ht_queue.current_ht_count = 23; // Slots N-24..N-2 occupied (keeps the queue state consistent with the pointers)
 
     uint8_t dummy_it[HT_BEACON_SIZE] = {0};
-    for(int i = 0; i < 12; i++) fill_ht_from_it(dummy_it); // 2 flushes: slot 63, then wrap to slot 0 (erases page 0)
+    for(int i = 0; i < 12; i++) fill_ht_from_it(dummy_it); // 2 flushes: slot N-1, then wrap to slot 0 (erases page 0)
 
-    TEST_ASSERT_EQUAL_MESSAGE(40, ht_queue.reading_pointer, "Reading pointer should NOT move if not in the erased page!");
+    TEST_ASSERT_EQUAL_MESSAGE(oldest, ht_queue.reading_pointer, "Reading pointer should NOT move if not in the erased page!");
 }
 
 /* =========================================================================
@@ -288,24 +304,24 @@ void test_rp_in_another_page(void) {
 /**
  * @brief [Objectives #16/#18] Erasing a page that holds the oldest blocks moves the reading pointer past that page.
  * @details
- * - Arrange: the queue is almost full, with 62 blocks in slots 18..63 and
- *   0..15. The writing pointer is at 16, the first slot of page 1, and the
- *   oldest block is in slot 18.
- * - Act: one flush (6 beacons). Writing slot 16 erases all of page 1 (slots
- *   16..31), which destroys the blocks in slots 18..31.
- * - Expected: the reading pointer jumps to 32, the first slot that survived.
- *   Otherwise the ground would download erased data.
+ * - Arrange: the queue is almost full, with N - 2 blocks in slots 18..N-1
+ *   and 0..P-1. The writing pointer is at P (16), the first slot of page 1,
+ *   and the oldest block is in slot P + 2 (18).
+ * - Act: one flush (6 beacons). Writing slot P erases all of page 1 (slots
+ *   P..2P-1), which destroys the blocks in slots P+2..2P-1.
+ * - Expected: the reading pointer jumps to 2P (32), the first slot that
+ *   survived. Otherwise the ground would download erased data.
  */
 void test_eviction_jumps_page(void) {
     ht_init();
-    ht_queue.writing_pointer = 16;
-    ht_queue.reading_pointer = 18;
-    ht_queue.current_ht_count = 62; // Slots 18..15 occupied: pointers alone mean nothing without the count
+    ht_queue.writing_pointer = SLOTS_PER_PAGE;
+    ht_queue.reading_pointer = SLOTS_PER_PAGE + 2;
+    ht_queue.current_ht_count = N_SLOTS - 2; // Slots P+2..P-1 (wrapping) occupied: pointers alone mean nothing without the count
 
     uint8_t dummy_it[HT_BEACON_SIZE] = {0};
     for(int i = 0; i < 6; i++) fill_ht_from_it(dummy_it);
 
-    TEST_ASSERT_EQUAL_MESSAGE(32, ht_queue.reading_pointer, "CRITICAL BUG: Reading pointer did not jump past the destroyed page!");
+    TEST_ASSERT_EQUAL_MESSAGE(2 * SLOTS_PER_PAGE, ht_queue.reading_pointer, "CRITICAL BUG: Reading pointer did not jump past the destroyed page!");
 }
 
 /**
@@ -315,7 +331,7 @@ void test_eviction_jumps_page(void) {
  *   page 0 being damaged, for example by radiation. Note that the injected
  *   error affects every flash call, not only page 0.
  * - Act: one flush (6 beacons). The erase+program of page 0 fails.
- * - Expected: the queue skips the bad page and continues at slot 16.
+ * - Expected: the queue skips the bad page and continues at slot P (16).
  * @bug KI-11 (test/README.md): FAILS today. `ht_store_block()` returns
  * without moving the writing pointer, so every later flush retries page 0
  * and history is no longer stored.
@@ -327,7 +343,7 @@ void test_bad_sector_deadlock(void) {
 
     for (int i = 0; i < 6; i++) fill_ht_from_it(dummy_it);
 
-    TEST_ASSERT_EQUAL_MESSAGE(16, ht_queue.writing_pointer, "CRITICAL BUG: Queue deadlocked on bad sector!");
+    TEST_ASSERT_EQUAL_MESSAGE(SLOTS_PER_PAGE, ht_queue.writing_pointer, "CRITICAL BUG: Queue deadlocked on bad sector!");
 }
 
 /**

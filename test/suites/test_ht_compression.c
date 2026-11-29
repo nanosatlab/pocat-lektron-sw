@@ -35,8 +35,8 @@
  *   tested only through its public API, and `startPocket()` (called by
  *   ht_handling for every new block, and by the API tests here) resets the
  *   state that matters.
- * - The real `include/utils/flash.h` is used (no `stubs_project`): HT region
- *   0x080FE000, 8 KB, 64 slots of 128 bytes, 16 per 2 KB page.
+ * - The real flash map is used (no `stubs_project`): the HT region is
+ *   `FLASH_REGION_HT` of include/utils/flash_map.h: 64 KB at 0x080C0000, 512 slots of 128 bytes, 16 per 2 KB page.
  *
  * **Fakes**
  * - `fake_obdh_requests`: the whole flash as a 1 MB RAM image (erased =
@@ -62,8 +62,17 @@
 void          getMask(uint32_t *output_Mask);
 uint_fast16_t getNumberOfNpBits(void);
 
-/** @brief Most beacons a test feeds (sizes the record of what was fed). */
-#define MAX_FED 1200
+/**
+ * @brief Random beacons fed by test_queue_wraps_with_real_blocks().
+ * @details 600 random beacons wrapped the old 64-slot queue several times.
+ * The feed is scaled to the slot count, so the test still wraps the queue
+ * several times whatever size flash_map.h gives the HT region
+ * (512 slots for 64 KB → 4800 beacons).
+ */
+#define WRAP_FEED ((int)((600u * HT_NUM_SLOTS) / 64u))
+
+/** @brief Most beacons a test feeds (sizes the record of what was fed): 1200, or WRAP_FEED if that is larger. */
+#define MAX_FED   (WRAP_FEED > 1200 ? WRAP_FEED : 1200)
 
 /** @brief Every beacon body fed in the current test, in order, so stored slots can be compared with their inputs. */
 static uint8_t fed[MAX_FED][HT_BEACON_SIZE];
@@ -140,14 +149,14 @@ static void feed_random(int n)
 static ht_slot_header slot_hdr(int i)
 {
     ht_slot_header h;
-    memcpy(&h, fake_obdh_flash(HT_BASE_ADDR + (uint32_t)i * HT_SLOT_SIZE), sizeof h);
+    memcpy(&h, fake_obdh_flash(FLASH_HT_BASE + (uint32_t)i * HT_SLOT_SIZE), sizeof h);
     return h;
 }
 
 /** @brief Helper: pointer to the payload (after the 12-byte header) of slot @p i in the flash image. */
 static const uint8_t *slot_payload(int i)
 {
-    return fake_obdh_flash(HT_BASE_ADDR + (uint32_t)i * HT_SLOT_SIZE) + HT_SLOT_HEADER_SIZE;
+    return fake_obdh_flash(FLASH_HT_BASE + (uint32_t)i * HT_SLOT_SIZE) + HT_SLOT_HEADER_SIZE;
 }
 
 /** @brief Helper: the 20-byte stored form of a beacon (19 bytes + one zero pad byte) as the 5 big-endian words POCKET+ takes. */
@@ -187,7 +196,7 @@ static int assert_all_slots_valid(void)
  * @details Resets the fake RTOS/HAL and the flash image (all 0xFF), then
  * `ht_init()`, which on erased flash zeroes the queue pointers, `next_seq`
  * and the staging state (`ht_block_used`, `ht_block_count`,
- * `ht_block_compressing`); the flash log is reset again to drop its 64 header
+ * `ht_block_compressing`); the flash log is reset again to drop its HT_NUM_SLOTS header
  * reads. The record of fed beacons and the random generator are reset too.
  * compression.c needs no reset: the first beacon of every block calls
  * `startPocket()`.
@@ -376,18 +385,18 @@ void test_ht_init_recovers_queue_after_real_blocks(void)
 }
 
 /**
- * @brief When more than 64 real blocks have been flushed, the queue holds 64 slots whose sequence numbers increase by 1 from the reading pointer, and `ht_init()` agrees.
- * @details Random beacons give small blocks, so 600 of them wrap the 8 KB
+ * @brief When more than HT_NUM_SLOTS real blocks have been flushed, the queue holds HT_NUM_SLOTS slots (minus at most one erased page) whose sequence numbers increase by 1 from the reading pointer, and `ht_init()` agrees.
+ * @details Random beacons give small blocks, so WRAP_FEED of them wrap the HT
  * region several times (each page is erased once per lap). Expected: count
- * 64, the sequence numbers are consecutive starting at the reading pointer,
+ * HT_NUM_SLOTS - HT_SLOTS_PER_PAGE .. HT_NUM_SLOTS, the sequence numbers are consecutive starting at the reading pointer,
  * and the queue rebuilt by `ht_init()` is identical. Matters because the
  * ground orders downloaded history by these sequence numbers.
  */
 void test_queue_wraps_with_real_blocks(void)
 {
-    feed_random(600);
+    feed_random(WRAP_FEED);
     TEST_ASSERT_TRUE_MESSAGE(ht_queue.next_seq > HT_NUM_SLOTS, "feed did not wrap the queue");
-    /* A page erase may drop up to 16 blocks, so the queue is between 48 and 64 full */
+    /* A page erase may drop up to HT_SLOTS_PER_PAGE blocks, so the queue is between HT_NUM_SLOTS - 16 and HT_NUM_SLOTS full */
     TEST_ASSERT_TRUE(ht_queue.current_ht_count > (int)(HT_NUM_SLOTS - HT_SLOTS_PER_PAGE));
     assert_all_slots_valid();
 

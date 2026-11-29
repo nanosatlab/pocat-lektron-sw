@@ -71,7 +71,7 @@
  *    timer freed by `fake_rtos_reset()`);
  * 4. `lora_cfg_init()` (CFG_ID = 1);
  * 5. `fake_obdh_reset(); ht_init(); fake_obdh_reset();`: `ht_init()` zeroes the
- *    HT statics from erased flash, and the second reset clears the 64 reads it
+ *    HT statics from erased flash, and the second reset clears the HT_NUM_SLOTS reads it
  *    logged so tests see only their own flash calls;
  * 6. `tm_create_tasks(TM_TASK_ALL, 0)` creates BEACON and TRANSCEIVER, whose
  *    handles the beacon code looks up.
@@ -407,7 +407,7 @@ void test_transmit_feeds_historic_telemetry(void)
  * @brief The sixth beacon flushes a full block (5 beacons) to HT slot 0 with one erase+program request.
  * @details With the fake compressor a block holds 5 beacons. Send 6, draining
  * the 2-entry TX queue after each. Expected: exactly one ERASE_PROGRAM at
- * `HT_BASE_ADDR` of 128 bytes, and the slot header says format 0x03, count 5.
+ * offset 0 of `FLASH_REGION_HT` (absolute address `FLASH_HT_BASE`), 128 bytes, and the slot header says format 0x03, count 5.
  */
 void test_sixth_beacon_flushes_block_to_ht_slot0(void)
 {
@@ -420,7 +420,9 @@ void test_sixth_beacon_flushes_block_to_ht_slot0(void)
     for (int i = 0; i < fake_obdh_call_count(); i++) {
         fake_obdh_call_t c = fake_obdh_call_at(i);
         if (c.op == FAKE_OBDH_ERASE_PROGRAM) {
-            TEST_ASSERT_EQUAL_HEX32(HT_BASE_ADDR, c.addr);
+            TEST_ASSERT_EQUAL_INT(FLASH_REGION_HT, c.region);
+            TEST_ASSERT_EQUAL_UINT32(0u, c.offset);
+            TEST_ASSERT_EQUAL_HEX32(FLASH_HT_BASE, c.addr);
             TEST_ASSERT_EQUAL_UINT32(128u, (uint32_t)c.len);
             n++;
         }
@@ -428,7 +430,7 @@ void test_sixth_beacon_flushes_block_to_ht_slot0(void)
     TEST_ASSERT_EQUAL_INT(1, n);
 
     ht_slot_header h;
-    memcpy(&h, fake_obdh_flash(HT_BASE_ADDR), sizeof(h));
+    memcpy(&h, fake_obdh_flash(FLASH_HT_BASE), sizeof(h));
     TEST_ASSERT_EQUAL_HEX8(HT_FORMAT_POCKET_V3, h.format);
     TEST_ASSERT_EQUAL_UINT8(5, h.count);
 }

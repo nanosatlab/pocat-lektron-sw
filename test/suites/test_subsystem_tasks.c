@@ -312,7 +312,7 @@ void test_eps_new_thresholds_reads_3_bytes_from_flash(void)
 
     TEST_ASSERT_EQUAL_INT(1, fake_obdh_call_count());
     fake_obdh_call_t c = fake_obdh_call_at(0);
-    TEST_ASSERT_EQUAL_INT(FAKE_OBDH_READ, c.op);
+    TEST_ASSERT_EQUAL_INT(FAKE_OBDH_READ_OLD, c.op);
     TEST_ASSERT_EQUAL_HEX32(EPS_THRESHOLDS_ADDR, c.addr);
     TEST_ASSERT_EQUAL_UINT32(3u, (uint32_t)c.len);
 }
@@ -336,7 +336,7 @@ void test_eps_threshold_request_while_paused_is_served_on_resume(void)
     send_to(eps, N_TASK_RESUME);
     run_as(eps);
     TEST_ASSERT_EQUAL_INT(1, fake_obdh_call_count());
-    TEST_ASSERT_EQUAL_INT(FAKE_OBDH_READ, fake_obdh_call_at(0).op);
+    TEST_ASSERT_EQUAL_INT(FAKE_OBDH_READ_OLD, fake_obdh_call_at(0).op);
     TEST_ASSERT_EQUAL_HEX32(EPS_THRESHOLDS_ADDR, fake_obdh_call_at(0).addr);
 }
 

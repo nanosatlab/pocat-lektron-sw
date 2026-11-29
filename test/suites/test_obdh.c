@@ -2,14 +2,20 @@
  * @file test_obdh.c
  * @brief Host tests for OBDH-mediated flash access: the client request functions and the OBDH task that serves them.
  * @date 2026-10-23
+ * @note Modified on 2026-11-25: region + offset API (flash step 1); tests for read_old, the region guard and parameter writes.
  *
  * @details
  * **What is under test**
- * - src/subsystems/obdh/obdh_requests.c (client side). The functions
- *   `obdh_read_request()`, `obdh_write_request()`, `obdh_program_request()`
- *   and `obdh_erase_program_request()` check their arguments, put a request
- *   on `obdh_queue_handle`, and then block on notification index 1 until OBDH
- *   replies.
+ * - src/subsystems/obdh/obdh_requests.c (client side). The functions check
+ *   their arguments, put a request on `obdh_queue_handle`, and then block on
+ *   notification index 1 until OBDH replies:
+ *   - `obdh_read_request()`, `obdh_program_request()` and
+ *     `obdh_erase_program_request()` name a region of flash_map.h and an
+ *     offset inside it (scratch region: PAYLOAD);
+ *   - `obdh_write_request()` and `obdh_read_old_request()` take an absolute
+ *     address inside the old map pages (scratch: `OLD_SCRATCH_ADDR`);
+ *   - `obdh_param_write_request()` hands a parameter value to the parameter
+ *     store (stubbed here: param_store_write() only counts calls).
  * - src/subsystems/obdh/obdh.c (server side). `process_obdh()`, one loop
  *   iteration of the OBDH task, does the following:
  *   1. handles PAUSE/RESUME;
@@ -70,8 +76,26 @@
 /** @brief Length of the OBDH request queue, the same value obc.c uses when it creates the queue. */
 #define TEST_OBDH_QUEUE_LEN 10
 
-/** @brief A page-aligned address inside internal flash used as scratch space (start of the 2 KB page at 0x08040000). */
-#define SCRATCH_ADDR 0x08040000u
+/**
+ * @brief Region used as scratch space by the region requests (read, program, erase+program).
+ * @details Any writable region works. PAYLOAD is used because no module
+ * under test owns it, and its first page is page-aligned (flash_map.h).
+ */
+#define SCRATCH_REGION      FLASH_REGION_PAYLOAD
+
+/** @brief Absolute address of offset 0 of SCRATCH_REGION, to preset or check bytes in the fake flash. */
+#define SCRATCH_ADDR        FLASH_PAYLOAD_BASE
+
+/**
+ * @brief Absolute address used as scratch space by the old-map requests (write, read_old).
+ * @details The third page of the old map (0x08031000), page-aligned and
+ * inside `OLD_MAP_BASE .. OLD_MAP_BASE + OLD_MAP_SIZE`, which is the only
+ * range flash_write() and flash_read_old() accept.
+ */
+#define OLD_SCRATCH_ADDR    (OLD_MAP_BASE + 0x1000u)
+
+/** @brief Region argument for raw old-map requests: FLASH_WRITE / FLASH_READ_OLD ignore it. */
+#define NO_REGION           FLASH_REGION_COUNT
 
 /** @brief Position of OBDH in `task_table[]` (bit 4 of the `TM_TASK_*` flags). */
 #define IDX_OBDH 4
@@ -115,14 +139,15 @@ static void obdh_step(void)
 /**
  * @brief Helper: puts a request on the OBDH queue by hand, bypassing the client functions.
  * @param op     Flash operation.
- * @param addr   Flash address.
+ * @param region Region of flash_map.h (ignored by the old-map operations FLASH_WRITE and FLASH_READ_OLD).
+ * @param offset Offset inside the region, or the absolute address for the old-map operations.
  * @param src    Data buffer (for READ it is also the destination).
  * @param len    Number of bytes.
  * @param client Task to notify on completion, or NULL for no notification.
  */
-static void enqueue_raw(obdh_flash_op op, uint32_t addr, uint8_t *src, size_t len, TaskHandle_t client)
+static void enqueue_raw(obdh_flash_op op, flash_region_id_t region, uint32_t offset, uint8_t *src, size_t len, TaskHandle_t client)
 {
-    obdh_request r = { .op = op, .addr = addr, .len = len, .client = client };
+    obdh_request r = { .op = op, .region = region, .offset = offset, .len = len, .client = client };
     r.buf.dst = src;
     TEST_ASSERT_EQUAL_INT(pdTRUE, xQueueSend(obdh_queue_handle, &r, 0));
 }
@@ -193,9 +218,9 @@ void test_write_request_round_trip(void)
 {
     const uint8_t data[4] = { 0xDE, 0xAD, 0xBE, 0xEF };
 
-    TEST_ASSERT_EQUAL_INT(HAL_OK, obdh_write_request(SCRATCH_ADDR, data, sizeof(data)));
+    TEST_ASSERT_EQUAL_INT(HAL_OK, obdh_write_request(OLD_SCRATCH_ADDR, data, sizeof(data)));
 
-    TEST_ASSERT_EQUAL_HEX8_ARRAY(data, fake_flash_driver_mem(SCRATCH_ADDR), sizeof(data));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(data, fake_flash_driver_mem(OLD_SCRATCH_ADDR), sizeof(data));
     TEST_ASSERT_EQUAL_INT(1, obdh_runs);
     TEST_ASSERT_EQUAL_INT(1, fake_flash_driver_counts().write);
     TEST_ASSERT_EQUAL_UINT(0, fake_rtos_queue_items(obdh_queue_handle));
@@ -213,7 +238,7 @@ void test_read_request_returns_flash_contents(void)
     uint8_t out[6] = { 0 };
     memcpy(fake_flash_driver_mem(SCRATCH_ADDR), stored, sizeof(stored));
 
-    TEST_ASSERT_EQUAL_INT(HAL_OK, obdh_read_request(SCRATCH_ADDR, out, sizeof(out)));
+    TEST_ASSERT_EQUAL_INT(HAL_OK, obdh_read_request(SCRATCH_REGION, 0u, out, sizeof(out)));
 
     TEST_ASSERT_EQUAL_HEX8_ARRAY(stored, out, sizeof(out));
     TEST_ASSERT_EQUAL_INT(1, fake_flash_driver_counts().read);
@@ -228,7 +253,7 @@ void test_program_request_on_erased_flash(void)
 {
     const uint8_t data[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
 
-    TEST_ASSERT_EQUAL_INT(HAL_OK, obdh_program_request(SCRATCH_ADDR, data, sizeof(data)));
+    TEST_ASSERT_EQUAL_INT(HAL_OK, obdh_program_request(SCRATCH_REGION, 0u, data, sizeof(data)));
 
     TEST_ASSERT_EQUAL_HEX8_ARRAY(data, fake_flash_driver_mem(SCRATCH_ADDR), sizeof(data));
     TEST_ASSERT_EQUAL_INT(0, fake_flash_driver_counts().erase);
@@ -246,7 +271,7 @@ void test_driver_error_is_forwarded_to_client(void)
     const uint8_t data[8] = { 0 };
     fake_flash_driver_mem(SCRATCH_ADDR)[0] = 0x00;
 
-    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_program_request(SCRATCH_ADDR, data, sizeof(data)));
+    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_program_request(SCRATCH_REGION, 0u, data, sizeof(data)));
 }
 
 /**
@@ -264,7 +289,7 @@ void test_erase_program_erases_whole_page_then_programs(void)
     const uint8_t data[8] = { 9, 9, 9, 9, 9, 9, 9, 9 };
     fake_flash_driver_mem(SCRATCH_ADDR + 1000u)[0] = 0x12;
 
-    TEST_ASSERT_EQUAL_INT(HAL_OK, obdh_erase_program_request(SCRATCH_ADDR, data, sizeof(data)));
+    TEST_ASSERT_EQUAL_INT(HAL_OK, obdh_erase_program_request(SCRATCH_REGION, 0u, data, sizeof(data)));
 
     TEST_ASSERT_EQUAL_HEX8_ARRAY(data, fake_flash_driver_mem(SCRATCH_ADDR), sizeof(data));
     TEST_ASSERT_EQUAL_HEX8(0xFF, fake_flash_driver_mem(SCRATCH_ADDR + 1000u)[0]);
@@ -282,7 +307,7 @@ void test_erase_failure_skips_program(void)
     const uint8_t data[8] = { 0 };
     fake_flash_driver_inject_error(HAL_ERROR);
 
-    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_erase_program_request(SCRATCH_ADDR, data, sizeof(data)));
+    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_erase_program_request(SCRATCH_REGION, 0u, data, sizeof(data)));
 
     TEST_ASSERT_EQUAL_INT(1, fake_flash_driver_counts().erase);
     TEST_ASSERT_EQUAL_INT(0, fake_flash_driver_counts().program);
@@ -301,12 +326,12 @@ void test_invalid_arguments_rejected_without_enqueue(void)
 {
     uint8_t buf[8] = { 0 };
 
-    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_write_request(SCRATCH_ADDR, NULL, 4));
-    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_read_request(SCRATCH_ADDR, NULL, 4));
-    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_program_request(SCRATCH_ADDR, NULL, 8));
-    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_erase_program_request(SCRATCH_ADDR, NULL, 8));
-    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_write_request(SCRATCH_ADDR, buf, 0));
-    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_read_request(SCRATCH_ADDR, buf, 0));
+    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_write_request(OLD_SCRATCH_ADDR, NULL, 4));
+    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_read_request(SCRATCH_REGION, 0u, NULL, 4));
+    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_program_request(SCRATCH_REGION, 0u, NULL, 8));
+    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_erase_program_request(SCRATCH_REGION, 0u, NULL, 8));
+    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_write_request(OLD_SCRATCH_ADDR, buf, 0));
+    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_read_request(SCRATCH_REGION, 0u, buf, 0));
 
     TEST_ASSERT_EQUAL_UINT(0, fake_rtos_queue_items(obdh_queue_handle));
     TEST_ASSERT_EQUAL_INT(0, obdh_runs);
@@ -326,11 +351,11 @@ void test_full_queue_returns_busy_after_timeout(void)
     const uint8_t data[4] = { 1, 2, 3, 4 };
     fake_rtos_set_block_hook(NULL);
     for (int i = 0; i < TEST_OBDH_QUEUE_LEN; i++) {
-        enqueue_raw(FLASH_READ, SCRATCH_ADDR, buf, sizeof(buf), NULL);
+        enqueue_raw(FLASH_READ, SCRATCH_REGION, 0u, buf, sizeof(buf), NULL);
     }
     TickType_t before = xTaskGetTickCount();
 
-    TEST_ASSERT_EQUAL_INT(HAL_BUSY, obdh_write_request(SCRATCH_ADDR, data, sizeof(data)));
+    TEST_ASSERT_EQUAL_INT(HAL_BUSY, obdh_write_request(OLD_SCRATCH_ADDR, data, sizeof(data)));
 
     TEST_ASSERT_EQUAL_UINT32(before + FLASH_QUEUE_SEND_TIMEOUT_MS, xTaskGetTickCount());
     TEST_ASSERT_EQUAL_UINT(TEST_OBDH_QUEUE_LEN, fake_rtos_queue_items(obdh_queue_handle));
@@ -350,7 +375,7 @@ void test_reply_uses_index1_only(void)
     const uint8_t data[4] = { 1, 2, 3, 4 };
     int log_before = fake_rtos_notify_log_count();
 
-    TEST_ASSERT_EQUAL_INT(HAL_OK, obdh_write_request(SCRATCH_ADDR, data, sizeof(data)));
+    TEST_ASSERT_EQUAL_INT(HAL_OK, obdh_write_request(OLD_SCRATCH_ADDR, data, sizeof(data)));
 
     TEST_ASSERT_EQUAL_INT(log_before + 1, fake_rtos_notify_log_count());
     fake_notify_rec_t rec = fake_rtos_notify_log_at(log_before);
@@ -371,7 +396,7 @@ void test_write_error_is_forwarded_to_client(void)
     const uint8_t data[4] = { 1, 2, 3, 4 };
     fake_flash_driver_inject_error(HAL_ERROR);
 
-    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_write_request(SCRATCH_ADDR, data, sizeof(data)));
+    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_write_request(OLD_SCRATCH_ADDR, data, sizeof(data)));
     TEST_ASSERT_EQUAL_INT(1, fake_flash_driver_counts().write);
 }
 
@@ -387,8 +412,8 @@ void test_unaligned_program_is_rejected(void)
 {
     const uint8_t data[8] = { 0 };
 
-    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_program_request(SCRATCH_ADDR + 4u, data, sizeof(data)));
-    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_program_request(SCRATCH_ADDR, data, 5));
+    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_program_request(SCRATCH_REGION, 4u, data, sizeof(data)));
+    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_program_request(SCRATCH_REGION, 0u, data, 5));
     TEST_ASSERT_EQUAL_HEX8(0xFF, fake_flash_driver_mem(SCRATCH_ADDR)[0]);
     TEST_ASSERT_EQUAL_HEX8(0xFF, fake_flash_driver_mem(SCRATCH_ADDR + 4u)[0]);
 }
@@ -403,7 +428,7 @@ void test_unaligned_program_is_rejected(void)
  */
 void test_null_buffer_in_queue_replies_error_without_driver_call(void)
 {
-    enqueue_raw(FLASH_WRITE, SCRATCH_ADDR, NULL, 4, fake_rtos_test_task());
+    enqueue_raw(FLASH_WRITE, NO_REGION, OLD_SCRATCH_ADDR, NULL, 4, fake_rtos_test_task());
 
     obdh_step();
 
@@ -422,7 +447,7 @@ void test_null_buffer_in_queue_replies_error_without_driver_call(void)
 void test_unknown_operation_replies_error_without_driver_call(void)
 {
     uint8_t buf[4] = { 0 };
-    enqueue_raw((obdh_flash_op)99, SCRATCH_ADDR, buf, sizeof(buf), fake_rtos_test_task());
+    enqueue_raw((obdh_flash_op)99, SCRATCH_REGION, 0u, buf, sizeof(buf), fake_rtos_test_task());
 
     obdh_step();
 
@@ -445,19 +470,19 @@ void test_requests_served_in_order_each_reply_to_its_client(void)
     uint8_t a[4] = { 0xA1, 0xA2, 0xA3, 0xA4 };
     uint8_t b[4] = { 0xB1, 0xB2, 0xB3, 0xB4 };
     TaskHandle_t eps = tm_get_task_handle(TM_TASK_EPS);
-    enqueue_raw(FLASH_WRITE, SCRATCH_ADDR,       a, sizeof(a), fake_rtos_test_task());
-    enqueue_raw(FLASH_WRITE, SCRATCH_ADDR + 16u, b, sizeof(b), eps);
+    enqueue_raw(FLASH_WRITE, NO_REGION, OLD_SCRATCH_ADDR,       a, sizeof(a), fake_rtos_test_task());
+    enqueue_raw(FLASH_WRITE, NO_REGION, OLD_SCRATCH_ADDR + 16u, b, sizeof(b), eps);
 
     obdh_step();
     TEST_ASSERT_TRUE(fake_rtos_notify_pending(fake_rtos_test_task(), OBDH_NOTIFY_IDX));
     TEST_ASSERT_FALSE(fake_rtos_notify_pending(eps, OBDH_NOTIFY_IDX));
-    TEST_ASSERT_EQUAL_HEX8_ARRAY(a, fake_flash_driver_mem(SCRATCH_ADDR), sizeof(a));
-    TEST_ASSERT_EQUAL_HEX8(0xFF, fake_flash_driver_mem(SCRATCH_ADDR + 16u)[0]);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(a, fake_flash_driver_mem(OLD_SCRATCH_ADDR), sizeof(a));
+    TEST_ASSERT_EQUAL_HEX8(0xFF, fake_flash_driver_mem(OLD_SCRATCH_ADDR + 16u)[0]);
 
     obdh_step();
     TEST_ASSERT_TRUE(fake_rtos_notify_pending(eps, OBDH_NOTIFY_IDX));
     TEST_ASSERT_EQUAL_UINT32(HAL_OK, fake_rtos_notify_value(eps, OBDH_NOTIFY_IDX));
-    TEST_ASSERT_EQUAL_HEX8_ARRAY(b, fake_flash_driver_mem(SCRATCH_ADDR + 16u), sizeof(b));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(b, fake_flash_driver_mem(OLD_SCRATCH_ADDR + 16u), sizeof(b));
 }
 
 /**
@@ -469,12 +494,103 @@ void test_request_without_client_is_served_silently(void)
 {
     uint8_t data[4] = { 7, 7, 7, 7 };
     int log_before = fake_rtos_notify_log_count();
-    enqueue_raw(FLASH_WRITE, SCRATCH_ADDR, data, sizeof(data), NULL);
+    enqueue_raw(FLASH_WRITE, NO_REGION, OLD_SCRATCH_ADDR, data, sizeof(data), NULL);
 
     obdh_step();
 
-    TEST_ASSERT_EQUAL_HEX8_ARRAY(data, fake_flash_driver_mem(SCRATCH_ADDR), sizeof(data));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(data, fake_flash_driver_mem(OLD_SCRATCH_ADDR), sizeof(data));
     TEST_ASSERT_EQUAL_INT(log_before, fake_rtos_notify_log_count());
+}
+
+/* =========================================================================
+ * 2b. Region guard (flash step 1), old-map reads and parameter writes
+ * ========================================================================= */
+
+/**
+ * @brief `obdh_read_old_request()` returns the bytes stored at an old-map address, through `flash_read_old()`.
+ * @details Beacon, EPS and tm_builder read the OBC state and EPS thresholds
+ * this way until the parameter store replaces the old map. Expected: the
+ * preset bytes come back, with exactly 1 `flash_read_old()` and 0
+ * `flash_read()` calls.
+ */
+void test_read_old_request_returns_flash_contents(void)
+{
+    const uint8_t stored[3] = { 0x11, 0x22, 0x33 };
+    uint8_t out[3] = { 0 };
+    memcpy(fake_flash_driver_mem(OLD_SCRATCH_ADDR), stored, sizeof(stored));
+
+    TEST_ASSERT_EQUAL_INT(HAL_OK, obdh_read_old_request(OLD_SCRATCH_ADDR, out, sizeof(out)));
+
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(stored, out, sizeof(out));
+    TEST_ASSERT_EQUAL_INT(1, fake_flash_driver_counts().read_old);
+    TEST_ASSERT_EQUAL_INT(0, fake_flash_driver_counts().read);
+}
+
+/**
+ * @brief A region request whose range runs past the end of its region is refused, and the next region is untouched.
+ * @details Program 8 bytes at offset `FLASH_PAYLOAD_SIZE - 4` of PAYLOAD:
+ * the last 4 bytes would fall into the next region. The driver guard
+ * (spec FLS-DRV-010) must refuse the whole range. Expected: `HAL_ERROR`
+ * reaches the client, and the first byte after PAYLOAD is still erased.
+ */
+void test_request_past_region_end_is_refused(void)
+{
+    const uint8_t data[8] = { 0 };
+
+    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_program_request(SCRATCH_REGION, FLASH_PAYLOAD_SIZE - 4u, data, sizeof(data)));
+
+    TEST_ASSERT_EQUAL_HEX8(0xFF, fake_flash_driver_mem(SCRATCH_ADDR + FLASH_PAYLOAD_SIZE)[0]);
+}
+
+/**
+ * @brief The write-once unit-data region can be read but never programmed or erased.
+ * @details Unit data is written with the ST-Link on the ground
+ * (`FLASH_STORE_ONCE`). Expected:
+ * - a read returns `HAL_OK`;
+ * - program and erase+program both return `HAL_ERROR`, and the bytes stay erased.
+ */
+void test_unit_region_is_read_only(void)
+{
+    uint8_t out[8];
+    const uint8_t data[8] = { 0 };
+
+    TEST_ASSERT_EQUAL_INT(HAL_OK,    obdh_read_request(FLASH_REGION_UNIT, 0u, out, sizeof(out)));
+    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_program_request(FLASH_REGION_UNIT, 0u, data, sizeof(data)));
+    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_erase_program_request(FLASH_REGION_UNIT, 0u, data, sizeof(data)));
+
+    TEST_ASSERT_EQUAL_HEX8(0xFF, fake_flash_driver_mem(FLASH_UNIT_BASE)[0]);
+}
+
+/**
+ * @brief An old-map write outside the old map pages is refused.
+ * @details `flash_write()` only reaches `OLD_MAP_BASE .. OLD_MAP_BASE +
+ * OLD_MAP_SIZE`. A write at `PHOTO_ADDR` (0x08040000, the reserved backup
+ * image) must come back as `HAL_ERROR` and leave the flash untouched.
+ */
+void test_write_outside_old_map_is_refused(void)
+{
+    const uint8_t data[4] = { 1, 2, 3, 4 };
+
+    TEST_ASSERT_EQUAL_INT(HAL_ERROR, obdh_write_request(PHOTO_ADDR, data, sizeof(data)));
+
+    TEST_ASSERT_EQUAL_HEX8(0xFF, fake_flash_driver_mem(PHOTO_ADDR)[0]);
+}
+
+/**
+ * @brief `obdh_param_write_request()` is served by `param_store_write()` in the OBDH task, and its status reaches the client.
+ * @details Expected: `HAL_OK`, exactly 1 `param_store_write()` call, and no
+ * raw driver calls from OBDH itself (the parameter store does its own flash
+ * access, which the stub skips).
+ */
+void test_param_write_request_reaches_param_store(void)
+{
+    const uint8_t value[4] = { 1, 2, 3, 4 };
+
+    TEST_ASSERT_EQUAL_INT(HAL_OK, obdh_param_write_request(1u, value, sizeof(value)));
+
+    fake_flash_driver_counts_t c = fake_flash_driver_counts();
+    TEST_ASSERT_EQUAL_INT(1, c.param);
+    TEST_ASSERT_EQUAL_INT(0, c.read + c.read_old + c.write + c.program + c.erase);
 }
 
 /* =========================================================================
@@ -518,17 +634,17 @@ void test_paused_obdh_leaves_requests_queued_until_resume(void)
     TEST_ASSERT_BITS_HIGH(EV_OBDH_ACK, xEventGroupGetBits(task_event_group_handle));   /* ACK sent to the OBC */
     TEST_ASSERT_BITS_LOW(HEALTH_BIT_OBDH, health_get_expected());                      /* no longer monitored */
 
-    enqueue_raw(FLASH_WRITE, SCRATCH_ADDR, data, sizeof(data), NULL);
+    enqueue_raw(FLASH_WRITE, NO_REGION, OLD_SCRATCH_ADDR, data, sizeof(data), NULL);
     obdh_step();
     TEST_ASSERT_EQUAL_UINT(1, fake_rtos_queue_items(obdh_queue_handle));
-    TEST_ASSERT_EQUAL_HEX8(0xFF, fake_flash_driver_mem(SCRATCH_ADDR)[0]);
+    TEST_ASSERT_EQUAL_HEX8(0xFF, fake_flash_driver_mem(OLD_SCRATCH_ADDR)[0]);
 
     xTaskNotify(obdh, N_TASK_RESUME, eSetBits);
     obdh_step();
     TEST_ASSERT_FALSE(task_table[IDX_OBDH].paused);
     TEST_ASSERT_BITS_HIGH(HEALTH_BIT_OBDH, health_get_expected());                     /* monitored again */
     TEST_ASSERT_EQUAL_UINT(0, fake_rtos_queue_items(obdh_queue_handle));
-    TEST_ASSERT_EQUAL_HEX8_ARRAY(data, fake_flash_driver_mem(SCRATCH_ADDR), sizeof(data));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(data, fake_flash_driver_mem(OLD_SCRATCH_ADDR), sizeof(data));
 }
 
 /**
@@ -548,7 +664,7 @@ void test_client_blocks_forever_while_obdh_paused(void)
     obdh_step();
 
     fake_rtos_expect_deadlock(true);
-    (void)obdh_write_request(SCRATCH_ADDR, data, sizeof(data));
+    (void)obdh_write_request(OLD_SCRATCH_ADDR, data, sizeof(data));
 
     TEST_ASSERT_TRUE(fake_rtos_deadlock_detected());
     TEST_ASSERT_EQUAL_UINT(1, fake_rtos_queue_items(obdh_queue_handle));
@@ -609,6 +725,11 @@ int main(int argc, char **argv)
     POCAT_RUN_TEST(test_null_buffer_in_queue_replies_error_without_driver_call);
     POCAT_RUN_TEST(test_unknown_operation_replies_error_without_driver_call);
     POCAT_RUN_TEST(test_requests_served_in_order_each_reply_to_its_client);
+    POCAT_RUN_TEST(test_read_old_request_returns_flash_contents);
+    POCAT_RUN_TEST(test_request_past_region_end_is_refused);
+    POCAT_RUN_TEST(test_unit_region_is_read_only);
+    POCAT_RUN_TEST(test_write_outside_old_map_is_refused);
+    POCAT_RUN_TEST(test_param_write_request_reaches_param_store);
     POCAT_RUN_TEST(test_idle_obdh_waits_one_second_on_queue);
     POCAT_RUN_TEST(test_paused_obdh_leaves_requests_queued_until_resume);
     POCAT_RUN_TEST(test_client_blocks_forever_while_obdh_paused);
