@@ -43,6 +43,15 @@ Keep the quotes around `${PWD}:/app`: the repository path contains spaces (`2nd 
 
 Suite binaries also accept `-n <exact name>` and `-x <text to exclude>` (Unity options).
 
+**Running the known-bug tests.** Put `--known-bugs` first, before any other argument: the tests that reproduce an open bug (rule R4) then run instead of being ignored, and fail while the bug is there. Use it to demonstrate a bug, or to check a fix (the bug's tests pass in this mode once it is fixed):
+
+```bash
+docker run --rm -v "${PWD}:/app" pocat-tests --known-bugs                                  # all suites; the ones with open bugs fail
+docker run --rm -v "${PWD}:/app" pocat-tests --known-bugs test_comms_frame -f test_decode_rejects
+```
+
+`run_tests.sh` reconfigures on every run, so the next run without `--known-bugs` is back to normal.
+
 The overall exit code is non-zero if any suite fails. Every suite passes: the two tests that failed on purpose (KI-10 and KI-11 in the known-issues table) went with `test_ht_handling` when step 4b of the flash plan moved HT onto the ring module, which fixes both.
 
 `build_test/` is generated output and is ignored by git.
@@ -129,7 +138,7 @@ Sanitizers (AddressSanitizer + UBSan) are on by default; disable them for a whol
 - **R1. Under test means `#include` the `.c`.** Include every production `.c` that is under test or holds static state, so tests can inspect `static` variables. Link stateless helpers through `SOURCES`. Never do both for the same file (duplicate symbols).
 - **R2. Reset everything in `setUp()`.** Call `fake_rtos_reset()`, `sim_tasks_reset()` and the module fakes' resets. Also reset the statics of the included modules (task table handles and `paused`, `task_event_group_handle`, the health module statics) and then call `health_init()`. A suite that runs the OBC's functions (state changes, task management, the health check) makes the test task the OBC task with `stub_set_obc_handle(fake_rtos_test_task())`: they do nothing for any other caller.
 - **R3. `tearDown()` checks balance.** Assert `fake_rtos_critical_depth() == 0` and `fake_rtos_suspend_all_depth() == 0`.
-- **R4. Known-bug policy.** A test for a known production bug starts with `TEST_IGNORE_MESSAGE("KNOWN BUG KB-n: <one line>");` and keeps the real assertions below it. Fixing the bug means deleting that one line. Every KB/KI is listed in the table below.
+- **R4. Known-bug policy.** A test for a known production bug starts with `POCAT_KNOWN_BUG("KNOWN BUG KB-n: <one line>");` (from `support/pocat_test_main.h`) and keeps the real assertions below it. In a normal run the test is ignored with that message; with `--known-bugs` it runs and fails, which demonstrates the bug. Fixing the bug means deleting that one line. Every KB/KI is listed in the table below. A known-bug test must fail with an assertion, not crash: if the bug is a memory overrun that AddressSanitizer would abort on, make the overrun land in memory the test owns (see the canary in `test_comms_frame`'s KB-1 tests), so `--known-bugs` still runs every other test of the suite.
 - **R5. Documentation and names.** Use the same Doxygen style as `src/`. Test names read as commands: `test_<action>_<expected>`.
   - **File header** (`@file`, `@brief`, `@date`, `@details`):
     - what is under test;
@@ -170,7 +179,7 @@ No production code was changed while the infrastructure was built; later fixes a
 
 | ID | Where | Problem | Test |
 |---|---|---|---|
-| KB-1 | `src/subsystems/comms/frame.c` `decode_raw()` | No check `len <= AIR_PAYLOAD_MAX`, and `(uint8_t)(AIR_FRAME_HDR + len)` wraps for len >= 251. A received frame with LEN 243..255 overflows `AirFrame_t.payload[242]` on the transceiver stack, before authentication. | `test_comms_frame: test_decode_rejects_len_above_payload_max` (ignored) |
+| KB-1 | `src/subsystems/comms/frame.c` `decode_raw()` | No check `len <= AIR_PAYLOAD_MAX`, and `(uint8_t)(AIR_FRAME_HDR + len)` wraps for len >= 251. A received frame with LEN 243..255 overflows `AirFrame_t.payload[242]` on the transceiver stack, before authentication. The tag check in `air_decode()` had the same wrap for LEN 243..250. **Fixed on 2026-11-29:** `decode_raw()` refuses `len > AIR_PAYLOAD_MAX`, and both length checks add in 16 bits. | `test_comms_frame`: `test_decode_rejects_len_above_payload_max` (LEN 250), `test_decode_rejects_len_243_without_overflow`, `test_decode_rejects_every_len_above_payload_max` (LEN 243-255), `test_decode_rejects_wrapped_len_in_short_frame` (LEN 255 in 13 bytes), `test_decode_rejects_len_longer_than_received` (all pass; a canary after the `AirFrame_t` shows any byte written past it). On-target: `./build.sh --target-test`, suite `frame_kb1`, result to be recorded after a board run |
 | KB-2 | `src/subsystems/transceiver/transceiver.c:127` | `uint8_t ack_buf[8];` but `air_encode_ack()` writes 16 bytes. Stack overflow on every ACK sent. | `test_ack_frame_is_16_bytes` documents the 16 bytes (passes) |
 | KB-3 | `src/subsystems/obc/state_machine.c` `change_state()` | Writes 4 bytes at `PREVIOUS_STATE_ADDR` (0x08030001) then 4 bytes at `CURRENT_STATE_ADDR` (0x08030000). The writes overlap: PREVIOUS_STATE always reads 0 (BOOT) and `DEPLOYMENT_STATE_ADDR` / `DEPLOYMENTRF_STATE_ADDR` are zeroed on every state change. **Fixed on 2026-11-21** (flash plan step 3): the state is one parameter, `PARAM_OBC_MODE`, written once per change; the deployment flags are parameters of their own. The previous state, which nothing read, was dropped on 2026-11-25, and on 2026-11-26 the state stopped being stored: every boot starts in Init. | `test_state_machine: test_transition_stores_nothing` (passes) |
 | KI-4 | `src/subsystems/obc/task_management.c` `tm_check_pause()` | If PAUSE and RESUME are pending in one notification value, PAUSE wins and RESUME is dropped. The task stays paused forever and loses its health bit, so the watchdog will not recover it either. **Fixed on 2026-11-12** (flash plan step 2d): the resume wins and is acknowledged on its own bit. | `test_task_management: test_pause_and_resume_pending_together_leaves_task_running` (passes) |
@@ -188,9 +197,75 @@ Fixed in the test environment (not production bugs): `test_eviction_jumps_page` 
 
 ---
 
+## On-target tests (STM32)
+
+**Purpose.** The host suites run on a 64-bit PC with sanitizers. A few checks are repeated on the real STM32L476 because the 32-bit layout, the arm-none-eabi-gcc `-Og` code, the FreeRTOS task stack and the Cortex-M4 timing differ. The first suite is `frame_kb1` (12 cases), which re-checks the KB-1 fix: no LEN value may make `air_decode()` write past `AirFrame_t`. A canary placed right after the frame shows any byte written past it, so a bug is reported as a FAIL line instead of a crash.
+
+**Never flight.** The image is built only with `./build.sh --target-test` (CMake option `POCAT_TARGET_TEST`). `main()` then starts a test task instead of the OBC task. The code is in `src/target_test/` and `include/target_test/`, outside the source globs; the flight build contains no symbol from it and its binary is unchanged.
+
+**Build** (Docker, from the repo root; PowerShell):
+```powershell
+docker run --rm -v "${PWD}:/app" -e POCAT_TT_TAG=after-kb1 pocat-build-env bash build.sh --target-test --clean
+```
+This writes `build_target_test/pocat_lektron_sw.elf` and `.bin`. `POCAT_TT_TAG` is a free label printed in `TT:BEGIN` to tell images apart (default `local`). The flight build keeps using `build/`.
+
+**Flash on Windows** (`flash.sh` needs `st-flash`, which does not run from Docker on Windows). Either:
+- copy `build_target_test\pocat_lektron_sw.bin` to the `NOD_L476RG` drive that the Nucleo shows in Explorer (drag and drop), or
+- use STM32CubeProgrammer: connect over ST-LINK, open the `.bin`, address `0x08000000`, Download.
+
+Restore the flight firmware afterwards by flashing `build\pocat_lektron_sw.bin` the same way.
+
+**Capture** (PowerShell, find the port in Device Manager > Ports, "STMicroelectronics STLink Virtual COM Port"):
+```powershell
+.\tools\tt_capture.ps1 -Port COM5
+```
+Start it, then press the black RESET button. The script prints and logs every line to `build_target_test\tt_<date>.log` and exits 0 on PASS, 1 on FAIL, 2 on FATAL / reset in the middle / timeout, 3 if the port cannot be opened. The same lines also go to UART4 (PC10/PC11, 115200 8N1), the usual debug console. The log is the on-target evidence to keep.
+
+**Notes.** The boot clock is 2 MHz, so timings are those of the slowest clock. The independent watchdog (about 32 s) is refreshed by the test task and between cases, because the OBC task that normally does it does not run. After `TT:END` the board prints `TT:SUMMARY` every 5 s; press RESET to run again.
+
+**Output protocol** (every line ends in `\r\n`; also in `include/target_test/target_test.h`):
+
+| Line | Meaning |
+|---|---|
+| `TT:BEGIN image=target-test tag=<tag> reset=<cause> sysclk_hz=<n> tick_hz=<n>` | Start of a run. A second one before `TT:END` means the board reset during the run. |
+| `TT:CASE <suite>.<name> PASS\|FAIL [k=v ...]` | One case result with details. |
+| `TT:INFO <text>` / `TT:WARN <text>` | Timings, stack and heap use; a warning is not a failure. |
+| `TT:END pass=<N> fail=<M> result=PASS\|FAIL` | End of the run. |
+| `TT:SUMMARY pass=<N> fail=<M> result=PASS\|FAIL` | Repeated every 5 s after the end. |
+| `TT:FATAL <text>` | Cannot continue (task not created, stack overflow). |
+
+**Suite `frame_kb1`** (`src/target_test/target_test_frame.c`):
+
+| # | Case | What it checks | Host twin (`test_comms_frame`) |
+|---|---|---|---|
+| 1 | `layout_32bit` | `sizeof(AirFrame_t) == 247`, payload at offset 5 | none |
+| 2 | `roundtrip_max_payload_242` | 242-byte payload encodes to 255 bytes and decodes back; decode time | `test_encode_accepts_242_rejects_243` |
+| 3 | `encode_rejects_243` | encoder refuses 243 | `test_encode_accepts_242_rejects_243` |
+| 4 | `ack_roundtrip` | ACK is 16 bytes and decodes | `test_ack_frame_is_16_bytes` |
+| 5 | `tampered_242_rejected` | one flipped bit is refused (HMAC runs on target) | `test_decode_rejects_tampered_payload` |
+| 6 | `reject_len_250_full_frame` | LEN 250 in 255 bytes: -1, canary intact | `test_decode_rejects_len_above_payload_max` |
+| 7 | `reject_len_243_full_frame` | LEN 243: -1, canary intact | `test_decode_rejects_len_243_without_overflow` |
+| 8 | `reject_each_len_243_255` | every LEN 243..255 | `test_decode_rejects_every_len_above_payload_max` |
+| 9 | `reject_len_255_in_13_bytes` | wrapped sum in a short frame; refusal time | `test_decode_rejects_wrapped_len_in_short_frame` |
+| 10 | `reject_len_10_in_12_bytes` | LEN longer than received | `test_decode_rejects_len_longer_than_received` |
+| 11 | `sweep_auth_len_0_255` | every LEN 0..255 with the AUTH flag: always -1, no overflow | extends the LEN 243-255 test |
+| 12 | `sweep_len_x_buflen_spec` | all 256 x 256 (received length, LEN) pairs: accepted exactly as the spec says | none |
+
+**Before / after procedure.** To show that the suite catches KB-1, build a "before" image from the buggy `frame.c` of the commit before the fix, without touching the working tree:
+```powershell
+docker run --rm -v "${PWD}:/src:ro" -v "${PWD}/build_target_test_before:/out" -e POCAT_TT_TAG=before-kb1 pocat-build-env bash -c "set -e; cp -a /src /work; rm -rf /work/build /work/build_test /work/build_target_test /work/build_target_test_before; git -c safe.directory=* -C /src show HEAD:src/subsystems/comms/frame.c > /work/src/subsystems/comms/frame.c; grep -q AIR_PAYLOAD_MAX_AUTH /work/src/subsystems/comms/frame.c; cd /work; bash build.sh --target-test --clean; cp build_target_test/pocat_lektron_sw.elf build_target_test/pocat_lektron_sw.bin /out/"
+```
+(Valid only while `HEAD` still holds the buggy `frame.c`; after the fix is committed, use the commit before it.) Flash it, capture, then do the same with the "after" image.
+
+**Expected output.**
+- After the fix: `TT:END pass=12 fail=0 result=PASS`.
+- Before the fix: `pass=6 fail=6`; cases 6, 7, 8, 9, 11 and 12 FAIL (canary_damage=8, 1, bad=13, canary_damage=13, bad=13, violations=1291) and cases 1-5 and 10 PASS. These are the numbers the same suite gives on a PC with the buggy `frame.c`; they are expected on the board too, but a board run has not been recorded yet. A buggy image may also end in `TT:FATAL stack_overflow` or a reset, which is a valid way for the bug to show.
+
+---
+
 ## Roadmap
 
 1. **Layer 1 (done):** unit tests per module with shared fakes.
 2. **Layer 2:** a `test_tc_handler` suite with one test per TC_ID (the "command catalogue"): feed a TC frame to `tc_process()` and check the notification, the flash write and the TM/NACK queued.
 3. **Layer 3 (optional):** interactive host simulator reading commands from stdin.
-4. **Layer 4:** an on-target debug console, compiled out of flight builds.
+4. **Layer 4 (started):** target-test image, suite `frame_kb1` (see "On-target tests (STM32)" above); the on-target debug console and RX injection come later. All of it is compiled out of flight builds.

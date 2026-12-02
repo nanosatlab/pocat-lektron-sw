@@ -44,6 +44,8 @@
 #include "frame.h"
 #include "dedup.h"
 #include "pocat_test_main.h"
+#include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "auth.c"
@@ -381,33 +383,214 @@ void test_nack_frame_carries_reason(void)
     TEST_ASSERT_EQUAL_UINT8(NACK_UNKNOWN_TC_ID, out.payload[2]);
 }
 
+/* -------------------------------------------------------------------------
+ * KB-1 regression tests: no LEN value may get past decode_raw()'s length check.
+ * KB-1 was fixed on 2026-11-29; these tests keep it fixed.
+ *
+ * air_decode() returned -1 for every one of these frames even with the bug,
+ * because the HMAC never matches. The return value alone cannot show an
+ * overflow, so these tests decode into an AirFrame_t followed by a canary and
+ * check that the canary is intact. An overflow then stays inside one object,
+ * which ASan does not flag, and the test fails with a Unity message naming the
+ * LEN instead of aborting the whole suite binary.
+ * ------------------------------------------------------------------------- */
+
+/** @brief Number of canary bytes after the decoded frame: more than the 13 bytes the worst LEN (255) writes past payload[]. */
+#define KB1_CANARY_LEN   16u
+/** @brief Canary byte value; any other value after air_decode() means it wrote past AirFrame_t. */
+#define KB1_CANARY_BYTE  0xC5u
+/**
+ * @brief Received-buffer size for the KB-1 tests: 5 + 255 bytes rounded up.
+ * @details Bigger than any read decode_raw() can do (buf[5 .. 5 + 255 - 1]), so
+ * a wrong LEN only overruns the destination, never this source buffer.
+ */
+#define KB1_RX_BUF_LEN   264u
+
+/** @brief An AirFrame_t with a canary right after it, so writes past AirFrame_t.payload land in the canary. */
+typedef struct {
+    AirFrame_t frame;
+    uint8_t    canary[KB1_CANARY_LEN];
+} kb1_guarded_frame_t;
+
+_Static_assert(offsetof(kb1_guarded_frame_t, canary) == sizeof(AirFrame_t),
+               "the canary must start right after AirFrame_t.payload");
+
+/**
+ * @brief Fills the canary of a guarded frame with KB1_CANARY_BYTE.
+ * @param g Guarded frame to prepare before calling air_decode().
+ */
+static void kb1_arm_canary(kb1_guarded_frame_t *g)
+{
+    memset(&g->frame, 0, sizeof(g->frame));
+    memset(g->canary, KB1_CANARY_BYTE, sizeof(g->canary));
+}
+
+/**
+ * @brief Counts the canary bytes that air_decode() overwrote.
+ * @param g Guarded frame after air_decode().
+ * @return 0 if nothing was written past AirFrame_t, else the number of changed canary bytes.
+ */
+static unsigned kb1_canary_damage(const kb1_guarded_frame_t *g)
+{
+    unsigned damaged = 0;
+    for (unsigned i = 0; i < KB1_CANARY_LEN; i++) {
+        if (g->canary[i] != KB1_CANARY_BYTE) { damaged++; }
+    }
+    return damaged;
+}
+
+/**
+ * @brief Writes a header that passes every check before the length check: right VER, AUTH flag set.
+ * @param buf Received buffer (KB1_RX_BUF_LEN bytes); the payload area is filled with 0xEE.
+ * @param len Value of the LEN field.
+ * @details 0xEE in the payload area makes any byte copied past payload[]
+ * differ from the canary byte, so an overflow is always visible.
+ */
+static void kb1_make_header(uint8_t *buf, uint8_t len)
+{
+    memset(buf, 0xEE, KB1_RX_BUF_LEN);
+    buf[0] = AIR_PROTOCOL_VER;
+    buf[1] = AIR_TC;
+    buf[2] = AIR_FLAG_AUTH_TAG;
+    buf[3] = 1;
+    buf[4] = len;
+}
+
 /**
  * @brief A received frame whose LEN field is larger than the payload buffer is rejected before anything is copied.
  * @details
- * - Arrange: a 255-byte buffer with a valid-looking header and LEN = 250.
+ * - Arrange: a 255-byte frame with a valid-looking header and LEN = 250.
  *   5 + 250 = 255 fits the received buffer, but `AirFrame_t.payload` holds
  *   only 242 bytes.
- * - Expected: `air_decode()` returns -1.
- * - Actual: `decode_raw()` copies 250 bytes into the 242-byte array, a stack
- *   overflow that AddressSanitizer reports at frame.c:38. This happens
- *   **before** the tag is checked, so anyone transmitting on the frequency
- *   could trigger it.
- * @bug KB-1 (test/README.md). Delete the TEST_IGNORE_MESSAGE line once
- * `decode_raw()` checks `len <= AIR_PAYLOAD_MAX`.
+ * - Expected: `air_decode()` returns -1 and nothing is written past AirFrame_t.
+ * - Before the KB-1 fix: `decode_raw()` copied 250 bytes into the 242-byte
+ *   array, 8 bytes past it. On the satellite that is a stack overflow in the
+ *   transceiver task, and it happened **before** the tag is checked, so
+ *   anyone transmitting on the frequency could trigger it.
+ * @note KB-1 regression test (test/README.md), fixed on 2026-11-29:
+ * `decode_raw()` refuses `len > AIR_PAYLOAD_MAX`.
  */
 void test_decode_rejects_len_above_payload_max(void)
 {
-    TEST_IGNORE_MESSAGE("KNOWN BUG KB-1: decode_raw() has no len <= AIR_PAYLOAD_MAX check; stack overflow before auth");
-    uint8_t buf[AIR_FRAME_MAX];
-    AirFrame_t out;
-    memset(buf, 0, sizeof(buf));
-    buf[0] = AIR_PROTOCOL_VER;
-    buf[1] = AIR_DATA;
-    buf[2] = AIR_FLAG_AUTH_TAG;
-    buf[3] = 1;
-    buf[4] = 250;   /* 5 + 250 = 255 fits in the 255-byte buffer, but payload[] holds only 242 */
+    uint8_t buf[KB1_RX_BUF_LEN];
+    kb1_guarded_frame_t g;
+    kb1_make_header(buf, 250u);   /* 5 + 250 = 255 fits in the 255-byte frame, but payload[] holds only 242 */
+    kb1_arm_canary(&g);
 
-    TEST_ASSERT_EQUAL_INT(-1, air_decode(buf, sizeof(buf), &out));
+    int rc = air_decode(buf, AIR_FRAME_MAX, &g.frame);
+
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0u, kb1_canary_damage(&g), "air_decode wrote past AirFrame_t");
+    TEST_ASSERT_EQUAL_INT(-1, rc);
+}
+
+/**
+ * @brief A full 255-byte frame with LEN = 243, the first LEN above the payload buffer, is refused without writing past AirFrame_t.
+ * @details
+ * - Arrange: a 255-byte frame (the LoRa maximum) whose header says LEN = 243.
+ *   5 + 243 = 248 fits the received bytes, but `AirFrame_t.payload` holds
+ *   only 242 bytes.
+ * - Expected: `air_decode()` returns -1 and the canary after the frame is
+ *   untouched.
+ * - Before the KB-1 fix: `decode_raw()` copied 243 bytes, one past `payload[]`.
+ * - Why it matters: it is the boundary. A check like `len < AIR_PAYLOAD_MAX`
+ *   or `len <= AIR_PAYLOAD_MAX + 1` fails here, and
+ *   `test_encode_accepts_242_rejects_243` proves 242 must still be accepted.
+ * @note KB-1 regression test (test/README.md), fixed on 2026-11-29.
+ */
+void test_decode_rejects_len_243_without_overflow(void)
+{
+    uint8_t buf[KB1_RX_BUF_LEN];
+    kb1_guarded_frame_t g;
+    kb1_make_header(buf, 243u);
+    kb1_arm_canary(&g);
+
+    int rc = air_decode(buf, AIR_FRAME_MAX, &g.frame);
+
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0u, kb1_canary_damage(&g), "air_decode wrote past AirFrame_t");
+    TEST_ASSERT_EQUAL_INT(-1, rc);
+}
+
+/**
+ * @brief No LEN from 243 to 255 in a full 255-byte frame writes past AirFrame_t.
+ * @details
+ * - Arrange: for every LEN from 243 to 255, a 255-byte frame with that LEN.
+ * - Expected: each one returns -1 with the canary untouched.
+ * - Before the KB-1 fix: all 13 values overflowed, by 1 to 13 bytes. 243-250
+ *   because nothing compared LEN with `AIR_PAYLOAD_MAX`; 251-255 also because
+ *   `(uint8_t)(5 + len)` wrapped to 0-4 and passed the check against the
+ *   received length.
+ * - Why it matters: the LEN byte is chosen by whoever transmits, before
+ *   authentication. Every value must be safe, not only the ones tried by hand.
+ *   A failure names the first LEN that overflows.
+ * @note KB-1 regression test (test/README.md), fixed on 2026-11-29.
+ */
+void test_decode_rejects_every_len_above_payload_max(void)
+{
+    uint8_t buf[KB1_RX_BUF_LEN];
+    kb1_guarded_frame_t g;
+    char msg[64];
+
+    for (unsigned len = AIR_PAYLOAD_MAX + 1u; len <= 255u; len++) {
+        kb1_make_header(buf, (uint8_t)len);
+        kb1_arm_canary(&g);
+
+        int rc = air_decode(buf, AIR_FRAME_MAX, &g.frame);
+
+        snprintf(msg, sizeof(msg), "LEN = %u wrote past AirFrame_t", len);
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(0u, kb1_canary_damage(&g), msg);
+        snprintf(msg, sizeof(msg), "LEN = %u was not refused", len);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(-1, rc, msg);
+    }
+}
+
+/**
+ * @brief A short frame whose LEN makes 5 + LEN wrap in uint8_t (LEN = 255 in 13 bytes) is refused without copying anything.
+ * @details
+ * - Arrange: a 13-byte frame (5 header + 8 tag, no payload) whose header says
+ *   LEN = 255. It is held in a bigger buffer, as the radio driver holds every
+ *   frame in `raw_buf[255]`.
+ * - Expected: -1 and the canary untouched: 255 payload bytes cannot be in a
+ *   13-byte frame.
+ * - Before the KB-1 fix: `(uint8_t)(5 + 255)` was 4, and 4 > 13 is false, so
+ *   the check passed. `decode_raw()` copied 255 bytes: it read 247 bytes the
+ *   radio never received and wrote 13 bytes past AirFrame_t.
+ * - Why it matters: the frame does not even need to be long. Any frame with
+ *   LEN 251-255 got through, whatever its real length. The LEN = 250 test
+ *   does not reach this path; the sum must stay in a type wider than uint8_t.
+ * @note KB-1 regression test (test/README.md), fixed on 2026-11-29.
+ */
+void test_decode_rejects_wrapped_len_in_short_frame(void)
+{
+    uint8_t buf[KB1_RX_BUF_LEN];
+    kb1_guarded_frame_t g;
+    kb1_make_header(buf, 255u);
+    kb1_arm_canary(&g);
+
+    int rc = air_decode(buf, (uint8_t)(AIR_FRAME_HDR + AUTH_TAG_LEN), &g.frame);
+
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0u, kb1_canary_damage(&g), "air_decode wrote past AirFrame_t");
+    TEST_ASSERT_EQUAL_INT(-1, rc);
+}
+
+/**
+ * @brief A frame whose LEN claims more payload than was received (LEN = 10 in 12 bytes) is refused without writing past AirFrame_t.
+ * @details
+ * - Arrange: a 12-byte frame whose header says LEN = 10 (5 + 10 = 15 > 12).
+ * - Expected: -1, canary untouched.
+ * - This case passed even before the KB-1 fix (no wrap, LEN below 243). It
+ *   stays as a regression guard: the length check must keep refusing it.
+ */
+void test_decode_rejects_len_longer_than_received(void)
+{
+    uint8_t buf[KB1_RX_BUF_LEN];
+    kb1_guarded_frame_t g;
+    kb1_make_header(buf, 10u);
+    kb1_arm_canary(&g);
+
+    int rc = air_decode(buf, 12u, &g.frame);
+
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0u, kb1_canary_damage(&g), "air_decode wrote past AirFrame_t");
+    TEST_ASSERT_EQUAL_INT(-1, rc);
 }
 
 /* =========================================================================
@@ -512,6 +695,10 @@ int main(int argc, char **argv)
     POCAT_RUN_TEST(test_ack_frame_is_16_bytes);
     POCAT_RUN_TEST(test_nack_frame_carries_reason);
     POCAT_RUN_TEST(test_decode_rejects_len_above_payload_max);
+    POCAT_RUN_TEST(test_decode_rejects_len_243_without_overflow);
+    POCAT_RUN_TEST(test_decode_rejects_every_len_above_payload_max);
+    POCAT_RUN_TEST(test_decode_rejects_wrapped_len_in_short_frame);
+    POCAT_RUN_TEST(test_decode_rejects_len_longer_than_received);
     POCAT_RUN_TEST(test_dedup_finds_added_entry);
     POCAT_RUN_TEST(test_dedup_evicts_oldest_after_16);
     POCAT_RUN_TEST(test_dedup_truncates_ack_to_16_bytes);

@@ -3,10 +3,6 @@
 #include "test_instrumentation.h"
 #include <string.h>
 
-/* AIR_FRAME_MAX_AUTH: maximum total LoRa frame size when AUTH_TAG is present.
- * LEN field counts payload only; tag is not counted toward LEN (§4.7). */
-#define AIR_PAYLOAD_MAX_AUTH  242u   /* 255 - 5 (hdr) - 8 (tag) */
-
 /* ---- Raw helpers (header+payload, no auth tag) ---- */
 
 static uint8_t encode_raw(uint8_t *buf, uint8_t type, uint8_t flags,
@@ -23,12 +19,26 @@ static uint8_t encode_raw(uint8_t *buf, uint8_t type, uint8_t flags,
     return (uint8_t)(AIR_FRAME_HDR + len);
 }
 
+/**
+ * @brief Checks the header of a received frame and copies it and its payload into @p out.
+ * @param buf     Received bytes.
+ * @param buf_len Number of bytes received.
+ * @param out     Decoded frame; its payload is written only when LEN passes both checks.
+ * @return 0 on success; -1 for a NULL pointer, a frame shorter than the header,
+ *         a wrong VER, a LEN above AIR_PAYLOAD_MAX, or a LEN longer than the bytes received.
+ * @details Runs before authentication, on bytes anyone can transmit, so LEN is
+ * checked against both the destination (out->payload holds AIR_PAYLOAD_MAX
+ * bytes) and the source (buf_len), with the sum in 16 bits so it cannot wrap
+ * (KB-1: (uint8_t)(5 + 251..255) wrapped to 0..4 and passed the check).
+ */
 static int decode_raw(const uint8_t *buf, uint8_t buf_len, AirFrame_t *out)
 {
-    if (buf_len < AIR_FRAME_HDR) { return -1; }
+    if (buf == NULL || out == NULL)   { return -1; }
+    if (buf_len < AIR_FRAME_HDR)      { return -1; }
     if (buf[0] != AIR_PROTOCOL_VER)   { return -1; }
     uint8_t len = buf[4];
-    if ((uint8_t)(AIR_FRAME_HDR + len) > buf_len) { return -1; }
+    if (len > AIR_PAYLOAD_MAX)        { return -1; }   /* must fit out->payload */
+    if ((uint16_t)AIR_FRAME_HDR + len > buf_len) { return -1; }   /* must have been received; no uint8_t wrap */
     out->ver   = buf[0];
     out->type  = buf[1];
     out->flags = buf[2];
@@ -50,7 +60,7 @@ static int decode_raw(const uint8_t *buf, uint8_t buf_len, AirFrame_t *out)
 uint8_t air_encode(uint8_t *buf, uint8_t type, uint8_t flags,
                    uint8_t seq, const uint8_t *payload, uint8_t len)
 {
-    if (len > AIR_PAYLOAD_MAX_AUTH) {
+    if (len > AIR_PAYLOAD_MAX) {
         return 0;
     }
     flags |= AIR_FLAG_AUTH_TAG;
@@ -64,8 +74,9 @@ uint8_t air_encode(uint8_t *buf, uint8_t type, uint8_t flags,
 
 /**
  * Decode and authenticate an air-frame (§4.7).
- * Returns 0 on success; -1 if the frame is too short, has wrong VER, is
- * missing AUTH_TAG_PRESENT, or the HMAC-SHA256/8 tag does not match.
+ * Returns 0 on success; -1 if the frame is too short, has wrong VER, has a
+ * LEN above AIR_PAYLOAD_MAX or longer than the bytes received, is missing
+ * AUTH_TAG_PRESENT, or the HMAC-SHA256/8 tag does not match.
  * Caller silently drops the frame on -1 (no NACK emitted, §4.7).
  */
 int air_decode(const uint8_t *buf, uint8_t buf_len, AirFrame_t *out)
@@ -77,8 +88,9 @@ int air_decode(const uint8_t *buf, uint8_t buf_len, AirFrame_t *out)
     if ((out->flags & AIR_FLAG_AUTH_TAG) == 0u) {
         return -1;
     }
-    uint8_t tag_off = (uint8_t)(AIR_FRAME_HDR + out->len);
-    if ((uint8_t)(tag_off + AUTH_TAG_LEN) > buf_len) {
+    /* 16-bit sums: a uint8_t tag_off + 8 wrapped for LEN 243..250 (KB-1). */
+    uint16_t tag_off = (uint16_t)AIR_FRAME_HDR + out->len;
+    if (tag_off + AUTH_TAG_LEN > buf_len) {
         return -1;
     }
     uint32_t t0 = TINSTR_US();

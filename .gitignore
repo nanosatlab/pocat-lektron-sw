@@ -76,6 +76,7 @@ Debug
 #build
 build
 build_test/
+build_target_test*/
 
 #DOCU
 res/doc/out/*

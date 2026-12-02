@@ -1,11 +1,13 @@
 #!/bin/bash
 
 # Flash script for STM32 Nucleo using st-link
-# Usage: ./flash.sh
+# Usage: ./flash.sh [build_dir]
+#   build_dir  Directory with pocat_lektron_sw.elf (default: build;
+#              use build_target_test for the on-target self-test image)
 
 set -e  # Exit on error
 
-BUILD_DIR="build"
+BUILD_DIR="${1:-build}"
 ELF_FILE="$BUILD_DIR/pocat_lektron_sw.elf"
 BIN_FILE="$BUILD_DIR/pocat_lektron_sw.bin"
 FLASH_ADDRESS="0x08000000"

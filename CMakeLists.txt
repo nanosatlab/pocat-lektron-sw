@@ -119,12 +119,18 @@ option(RADIO_MOCK "Use mock radio implementation" OFF)
 # prints TIM5-based microsecond timing for auth tag compute and CAD scan duration over USART2.
 option(POCAT_TEST_INSTRUMENTATION "Enable bench test campaign timing instrumentation" OFF)
 
+# On-target self-test image (NOT flight software, see test/README.md "On-target tests"):
+# main() starts a test task instead of the OBC task and prints TT: result lines.
+option(POCAT_TARGET_TEST "On-target self-test image (NOT flight): runs the KB-1 frame codec checks at boot, TT: lines on UART4 + USART2/ST-LINK VCP" OFF)
+set(POCAT_TT_TAG "local" CACHE STRING "Label printed in TT:BEGIN to tell images apart")
+
 # Embedded macros(defines)
 target_compile_definitions(${EXECUTABLE} PRIVATE
     ${MCU_MODEL}
     USE_HAL_DRIVER
     $<$<BOOL:${RADIO_MOCK}>:RADIO_MOCK>
     $<$<BOOL:${POCAT_TEST_INSTRUMENTATION}>:POCAT_TEST_INSTRUMENTATION>
+    $<$<BOOL:${POCAT_TARGET_TEST}>:POCAT_TARGET_TEST>
 )
 
 # Add header directories (AFTER add_executable !!)
@@ -134,6 +140,21 @@ target_include_directories(${EXECUTABLE} PRIVATE
     ${PROJECT_INCLUDE_DIRECTORIES}
     ${RADIOLIB_INCLUDE_DIRECTORIES}
 )
+
+# Target-test sources: src/target_test/ is deliberately OUTSIDE the source globs above,
+# so the flight image can never pick it up; it is added only when the option is ON.
+if(POCAT_TARGET_TEST)
+    target_sources(${EXECUTABLE} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/target_test/target_test.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/target_test/target_test_frame.c
+    )
+    target_include_directories(${EXECUTABLE} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/target_test
+    )
+    target_compile_definitions(${EXECUTABLE} PRIVATE
+        POCAT_TT_TAG="${POCAT_TT_TAG}"
+    )
+endif()
 
 # Ensure Debug build type is set
 if(NOT CMAKE_BUILD_TYPE)

@@ -1,0 +1,50 @@
+-- The C compiler identification is GNU 11.4.0
+-- The CXX compiler identification is GNU 11.4.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- The ASM compiler identification is GNU
+-- Found assembler: /usr/bin/cc
+-- Configuring done
+-- Generating done
+-- Build files have been written to: /app/build_test
+Consolidate compiler generated dependencies of target unity
+[  1%] Built target unity
+Consolidate compiler generated dependencies of target test_health
+Consolidate compiler generated dependencies of target test_ht_handling
+Consolidate compiler generated dependencies of target test_notifications
+Consolidate compiler generated dependencies of target test_comms_frame
+Consolidate compiler generated dependencies of target test_ht_compression
+Consolidate compiler generated dependencies of target test_task_management
+Consolidate compiler generated dependencies of target test_obdh
+[  3%] Built target test_health
+Consolidate compiler generated dependencies of target test_state_machine
+[  7%] Built target test_ht_handling
+[ 11%] Built target test_notifications
+[ 17%] Built target test_comms_frame
+[ 23%] Built target test_ht_compression
+[ 29%] Built target test_task_management
+[ 35%] Built target test_obdh
+Consolidate compiler generated dependencies of target test_lora_cfg
+[ 43%] Built target test_state_machine
+Consolidate compiler generated dependencies of target test_obc
+Consolidate compiler generated dependencies of target test_tc_handler
+Consolidate compiler generated dependencies of target test_subsystem_tasks
+[ 49%] Built target test_lora_cfg
+Consolidate compiler generated dependencies of target test_beacon
+Consolidate compiler generated dependencies of target test_saw
+[ 58%] Built target test_obc
+[ 62%] Built target test_subsystem_tasks
+[ 72%] Built target test_tc_handler
+Consolidate compiler generated dependencies of target test_arq
+[ 80%] Built target test_saw
+[ 90%] Built target test_beacon
+[100%] Built target test_arq
+[100%] Built target pocat_tests

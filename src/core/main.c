@@ -10,6 +10,8 @@
  * - Configures the system clock for the Init state, where every boot starts
  * - Initializes board peripherals
  * - Creates the OBC task and starts the FreeRTOS scheduler
+ * - With `POCAT_TARGET_TEST` (./build.sh --target-test, bench only, never flight) it starts
+ *   the on-target test task instead of the OBC task
  */
 
 #include "main.h"
@@ -23,6 +25,9 @@
 #include "time.h"
 #include "param_store.h"
 #include "flash.h"
+#ifdef POCAT_TARGET_TEST
+#include "target_test.h"
+#endif
 
 /** @brief Handle for the OBC FreeRTOS task*/
 static TaskHandle_t obc_task_handle;
@@ -64,6 +69,10 @@ int main(void)
   time_init();
   printf("\r\n=======================\r\n pocat flight software\r\n=======================\r\n\r\n");
   
+#ifdef POCAT_TARGET_TEST
+  /* On-target test image (./build.sh --target-test): the test task replaces the OBC task. Never flight. */
+  target_test_start();
+#else
   BaseType_t result = xTaskCreate(obc_task, "OBC", OBC_STACK_SIZE, NULL, OBC_PRIORITY, &obc_task_handle);
 
   if (result != pdPASS) {
@@ -71,6 +80,7 @@ int main(void)
   } else {
       printf("OBC task created successfully\r\n");
   }
+#endif
 
   vTaskStartScheduler();
 
