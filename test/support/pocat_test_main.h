@@ -34,22 +34,4 @@ static inline int pocat_parse_args(int argc, char **argv)
         if (UnityTestMatches()) { RUN_TEST(fn); } \
     } while (0)
 
-/**
- * @brief First line of every test that reproduces a known production bug (rule R4 in test/README.md).
- * @param msg "KNOWN BUG <ID>: <one line>", the same text the test is ignored with.
- * @details
- * - Default build: the test is ignored with @p msg (TEST_IGNORE_MESSAGE), so
- *   the run stays green while the bug is still open and stays visible as IGNORE.
- * - Built with -DPOCAT_RUN_KNOWN_BUGS=ON (`bash run_tests.sh --known-bugs ...`):
- *   the test prints @p msg and runs its real assertions, so it FAILS while the
- *   bug is there. This demonstrates the bug; once it is fixed, the test passes
- *   in this mode and the POCAT_KNOWN_BUG line can be deleted.
- */
-#ifdef POCAT_RUN_KNOWN_BUGS
-#define POCAT_KNOWN_BUG(msg) \
-    printf("%s:%d:%s:RUNNING %s\n", __FILE__, __LINE__, Unity.CurrentTestName, (msg))
-#else
-#define POCAT_KNOWN_BUG(msg) TEST_IGNORE_MESSAGE(msg)
-#endif
-
 #endif

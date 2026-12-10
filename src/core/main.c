@@ -34,6 +34,16 @@ static TaskHandle_t obc_task_handle;
 
 TaskHandle_t main_get_obc_handle(void) { return obc_task_handle; }
 
+#ifdef POCAT_TARGET_TEST
+/**
+ * @brief Slot that holds the OBC handle, for the on-target test image only (never flight).
+ * @details The test harness creates a task that plays the OBC task and stores its handle here,
+ * so `main_get_obc_handle()` and `obc_is_caller()` see it. Declared in target_test.h.
+ * @return Pointer to `obc_task_handle`.
+ */
+TaskHandle_t *main_tt_obc_handle_slot(void) { return &obc_task_handle; }
+#endif
+
 /* Private function prototypes */
 
 /**

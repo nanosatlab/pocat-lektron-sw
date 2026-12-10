@@ -10,7 +10,11 @@
 #                 main() runs the test suites instead of the OBC task and prints
 #                 TT: lines on UART4 and the ST-LINK virtual COM port. Output goes
 #                 to build_target_test/ so the flight build/ is untouched. Set
-#                 POCAT_TT_TAG=<label> to tell images apart (printed in TT:BEGIN).
+#                 POCAT_TT_TAG=<label> to tell images apart (printed in TT:BEGIN);
+#                 default: git short hash, plus "-dirty" if the tree has changes.
+#                 POCAT_TT_SUITES=<list> picks the suites ("all" = every implemented
+#                 one, or a comma list such as frame_kb1,notifications); an unknown
+#                 or not yet implemented name is a CMake error.
 #                 See test/README.md, "On-target tests (STM32)".
 #
 # Every build also writes build*/pocat_lektron_sw.bin next to the .elf.
@@ -57,6 +61,18 @@ PSK_H="include/subsystems/comms/psk.h"
 sed "s|@PSK_BYTES@|${PSK_BYTES}|" include/subsystems/comms/psk.h.in > "${PSK_H}"
 echo "Generated ${PSK_H}"
 
+# ---- Label of the target-test image (printed in TT:BEGIN) ----
+# POCAT_TT_TAG if set; else the git short hash, with "-dirty" if the working tree differs from HEAD; else "local".
+TT_TAG="${POCAT_TT_TAG:-}"
+if [ -z "$TT_TAG" ]; then
+    TT_TAG="$(git -c safe.directory='*' rev-parse --short HEAD 2>/dev/null)"
+    if [ -n "$TT_TAG" ]; then
+        git -c safe.directory='*' diff --quiet HEAD 2>/dev/null || TT_TAG="${TT_TAG}-dirty"
+    else
+        TT_TAG="local"
+    fi
+fi
+
 # Let's build the project
 if [ "$CLEAN" -eq 1 ]; then
     rm -rf "$BUILD_DIR"
@@ -64,7 +80,8 @@ fi
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 cmake .. -DRADIO_MOCK=$RADIO_MOCK -DPOCAT_TEST_INSTRUMENTATION=$TEST_INSTR \
-    -DPOCAT_TARGET_TEST=$TARGET_TEST -DPOCAT_TT_TAG="${POCAT_TT_TAG:-local}"
+    -DPOCAT_TARGET_TEST=$TARGET_TEST -DPOCAT_TT_TAG="${TT_TAG}" \
+    -DPOCAT_TT_SUITES="${POCAT_TT_SUITES:-all}" -DPOCAT_TT_TICK_START="${POCAT_TT_TICK_START:-}"
 make -j4 || exit 1    # 4 threads (Adjust to your number of cores)
 arm-none-eabi-objcopy -O binary pocat_lektron_sw.elf pocat_lektron_sw.bin
 cd ..

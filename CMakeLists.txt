@@ -121,7 +121,7 @@ option(POCAT_TEST_INSTRUMENTATION "Enable bench test campaign timing instrumenta
 
 # On-target self-test image (NOT flight software, see test/README.md "On-target tests"):
 # main() starts a test task instead of the OBC task and prints TT: result lines.
-option(POCAT_TARGET_TEST "On-target self-test image (NOT flight): runs the KB-1 frame codec checks at boot, TT: lines on UART4 + USART2/ST-LINK VCP" OFF)
+option(POCAT_TARGET_TEST "On-target test image (NOT flight): runs the suites in POCAT_TT_SUITES on the board, TT: lines on UART4 + USART2/ST-LINK VCP" OFF)
 set(POCAT_TT_TAG "local" CACHE STRING "Label printed in TT:BEGIN to tell images apart")
 
 # Embedded macros(defines)
@@ -144,16 +144,61 @@ target_include_directories(${EXECUTABLE} PRIVATE
 # Target-test sources: src/target_test/ is deliberately OUTSIDE the source globs above,
 # so the flight image can never pick it up; it is added only when the option is ON.
 if(POCAT_TARGET_TEST)
+    # Suites of the campaign. Known = planned names; implemented = those with a source file today.
+    set(POCAT_TT_SUITES "all" CACHE STRING "Suites in the target-test image: 'all' or a comma list (frame_kb1,notifications,...)")
+    set(POCAT_TT_TICK_START "" CACHE STRING "Reserved (batch 2): initial kernel tick for the uptime_wrap image")
+    set(TT_KNOWN_SUITES frame_kb1 notifications uptime uptime_wrap comms_frame flash_driver ring param_store
+        ht_store obdh_requests hk_history beacon_period task_management state_machine state_machine_long)
+    set(TT_IMPLEMENTED_SUITES frame_kb1 notifications uptime comms_frame flash_driver ring task_management)
+
+    if(POCAT_TT_SUITES STREQUAL "all")
+        set(TT_SELECTED ${TT_IMPLEMENTED_SUITES})
+    else()
+        string(REPLACE "," ";" TT_SELECTED "${POCAT_TT_SUITES}")
+    endif()
+    foreach(s ${TT_SELECTED})
+        if(NOT s IN_LIST TT_KNOWN_SUITES)
+            message(FATAL_ERROR "POCAT_TT_SUITES: unknown suite '${s}'. Known: ${TT_KNOWN_SUITES}")
+        endif()
+        if(NOT s IN_LIST TT_IMPLEMENTED_SUITES)
+            message(FATAL_ERROR "POCAT_TT_SUITES: suite '${s}' is not implemented yet. Implemented: ${TT_IMPLEMENTED_SUITES}")
+        endif()
+    endforeach()
+    if(NOT POCAT_TT_TICK_START STREQUAL "")
+        message(FATAL_ERROR "POCAT_TT_TICK_START is reserved for the uptime_wrap image (batch 2), not implemented yet")
+    endif()
+
     target_sources(${EXECUTABLE} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/target_test/target_test.c
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/target_test/target_test_frame.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/target_test/target_test_checks.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/target_test/target_test_registry.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/target_test/target_test_persist.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/target_test/target_test_tasks.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/target_test/target_test_wraps.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/target_test/target_test_flash.c
     )
+    foreach(s ${TT_SELECTED})
+        if(s STREQUAL "frame_kb1")
+            set(TT_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/target_test/target_test_frame.c)
+        else()
+            set(TT_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/target_test/target_test_${s}.c)
+        endif()
+        string(TOUPPER ${s} TT_UPPER)
+        target_sources(${EXECUTABLE} PRIVATE ${TT_SRC})
+        # Only the registry needs to know which suites exist: changing the list recompiles one file, not the firmware.
+        set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/target_test/target_test_registry.c APPEND PROPERTY COMPILE_DEFINITIONS TT_SUITE_${TT_UPPER}=1)
+    endforeach()
+    # Linker wrappers: the seven task entries of the task table (stubs) and the flash driver (spy / simulated faults).
+    foreach(sym payload_task eps_task comms_task adcs_task obdh_task transceiver_task beacon_task
+                flash_program flash_erase_page flash_read flash_interface_reset xTaskCreate)
+        target_link_options(${EXECUTABLE} PRIVATE -Wl,--wrap=${sym})
+    endforeach()
+    message(STATUS "Target-test image: suites = ${TT_SELECTED}")
     target_include_directories(${EXECUTABLE} PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include/target_test
     )
-    target_compile_definitions(${EXECUTABLE} PRIVATE
-        POCAT_TT_TAG="${POCAT_TT_TAG}"
-    )
+    # The label is read by target_test.c only (so a new label does not recompile the firmware).
+    set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/target_test/target_test.c APPEND PROPERTY COMPILE_DEFINITIONS "POCAT_TT_TAG=\"${POCAT_TT_TAG}\"")
 endif()
 
 # Ensure Debug build type is set
