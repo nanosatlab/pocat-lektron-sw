@@ -1,10 +1,5 @@
 # <sup>po</sup>CAT Lektron — Flight Software
 
-<<<<<<< HEAD
-This Readme is under development.
-
-The compiler architecture is being migrated from STM32CubeIDE to CMake.
-=======
 Flight software for the <sup>po</sup>CAT PocketQube, developed at the Nano-Satellite and Payload
 Laboratory ([NanoSat Lab](https://nanosatlab.upc.edu/en)), Universitat Politècnica de Catalunya —
 UPC BarcelonaTech, as part of the IEEE Open PocketQube Kit.
@@ -178,21 +173,35 @@ above the code region:
 Each subsystem directory follows the same pattern: a `<subsystem>.c` entry file, an `Inc/` folder
 with its headers, and any supporting libraries alongside.
 
-The `Debug/` folder appears after the first build and is git-ignored — do not commit it.
+The `build/` folder appears after the first build and is git-ignored — do not commit it.
 
 ## Getting started
 
 ### Toolchain
 
-| Tool | Version | Where |
-|------|---------|-------|
-| STM32CubeIDE | 1.13.2 | [st.com](https://www.st.com/en/development-tools/stm32cubeide.html) |
-| GNU Arm Embedded Toolchain | 9-2020-q2-update | [developer.arm.com](https://developer.arm.com/downloads/-/gnu-rm/9-2020-q2-update) |
-| Git | any recent | [git-scm.com](https://git-scm.com/downloads) — Windows users may prefer [GitHub Desktop](https://desktop.github.com/) |
-| ST-Link V2 | — | Ask a contributor for one |
+The project is built with CMake and the GNU Arm toolchain, and flashed with the open-source
+[stlink](https://github.com/stlink-org/stlink) tools. No IDE is required.
 
-Pinning the IDE and toolchain versions matters: CubeIDE regenerates code from the `.ioc`, and a
-different generator version produces a large, noisy diff.
+| Tool | Package (Debian/Ubuntu) | Package (Arch) |
+|------|-------------------------|----------------|
+| GNU Arm Embedded Toolchain (`arm-none-eabi-gcc`, `-g++`, `-objcopy`, `-size`) | `gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib` | `arm-none-eabi-gcc arm-none-eabi-newlib` |
+| CMake ≥ 3.16 and Make | `cmake make` | `cmake make` |
+| stlink tools (`st-flash`, `st-info`, `st-util`) | `stlink-tools` | `stlink` |
+| GDB for Arm (optional, debugging) | `gdb-multiarch` | `arm-none-eabi-gdb` |
+| Git | `git` | `git` |
+| ST-Link V2 programmer | — | Ask a contributor for one |
+
+Check that everything is on your `PATH`:
+
+```bash
+arm-none-eabi-gcc --version
+cmake --version
+st-flash --version
+```
+
+On Linux, `st-flash` needs permission to access the USB programmer. The distro packages install the
+udev rules; if you still get a permission error, unplug and replug the ST-Link, or run
+`sudo udevadm control --reload-rules && sudo udevadm trigger`.
 
 ### Clone, build and flash
 
@@ -203,14 +212,98 @@ git clone git@github.com:nanosatlab/pocat-lektron-sw.git
 cd pocat-lektron-sw
 ```
 
-Then, in STM32CubeIDE:
+#### 1. Set the pre-shared key
 
-1. **File → Open Projects from File System…** and select the cloned folder. The `.project` and
-   `.cproject` files are committed, so the project imports ready to build.
-2. **Project → Build Project** (`Ctrl+B`). Output lands in `Debug/pocat-sw.elf`.
-3. Connect the ST-Link V2 to the SWD header (PA13 = SWDIO, PA14 = SWCLK, plus GND).
-4. **Run → Debug** using the committed `pocat-sw Debug.launch` configuration, which builds, flashes
-   and halts at `main`.
+The build generates `include/subsystems/comms/psk.h` from `psk.h.in` using the 16-byte link PSK in
+the `POCAT_PSK` environment variable (32 hex characters). `psk.h` is git-ignored, so the key never
+reaches the repository. Ask a contributor for the key used by the ground station.
+
+```bash
+export POCAT_PSK=00112233445566778899aabbccddeeff   # example value, use the real key
+```
+
+Add the `export` to your shell profile, or prefix each build with it, so you don't have to retype it.
+
+#### 2. Build
+
+```bash
+./build.sh
+```
+
+This configures CMake in `build/` and compiles with `make -j4`. The output is
+`build/pocat_lektron_sw.elf`; the linker prints flash/RAM usage at the end.
+
+| Flag | Effect |
+|------|--------|
+| `--clean` | Delete `build/` first and do a full rebuild. Use it after changing CMake options or pulling large changes. |
+| `--mock` | Build with the mock radio (`RADIO_MOCK`): no SX1262 needed, TX packets are printed and RX always times out. |
+| `--test-instr` | Enable bench-test timing instrumentation (`POCAT_TEST_INSTRUMENTATION`). Off for normal builds. |
+
+Flags can be combined, e.g. `./build.sh --clean --mock`. CMake options are cached in `build/`, so
+switching `--mock` on or off should be done together with `--clean`.
+
+#### 3. Connect the programmer
+
+Wire the ST-Link V2 to the SWD header: **SWDIO → PA13**, **SWCLK → PA14**, **GND → GND** (and
+3.3 V reference if your ST-Link needs it). Power the board, then check the probe sees the MCU:
+
+```bash
+st-info --probe
+```
+
+It should report an STM32L4x6 device with 1 MiB of flash. If it reports no programmers or an
+unknown chip, check the wiring and power before going further.
+
+#### 4. Flash
+
+```bash
+./flash.sh
+```
+
+The script converts the ELF to `build/pocat_lektron_sw.bin` with `arm-none-eabi-objcopy` and writes
+it to flash at `0x08000000` with `st-flash`. The MCU resets and starts running when it finishes.
+
+The equivalent manual commands are:
+
+```bash
+arm-none-eabi-objcopy -O binary build/pocat_lektron_sw.elf build/pocat_lektron_sw.bin
+st-flash --reset write build/pocat_lektron_sw.bin 0x08000000
+```
+
+Useful extras:
+
+```bash
+st-flash erase        # mass-erase the whole flash, including the non-volatile data region at 0x0803_0000
+st-flash reset        # reset the MCU without reflashing
+```
+
+> `st-flash write` only erases the pages it writes, so persisted data above the firmware image
+> (state, configuration, telemetry, see [Non-volatile memory map](#non-volatile-memory-map)) survives
+> a reflash. Run `st-flash erase` first if you need a clean slate.
+
+#### 5. See the output
+
+`printf` is redirected to **UART4** (PC10 TX / PC11 RX) at **115200 8N1** (`src/utils/log.c`).
+Connect a USB-UART adapter to those pins and open it with any serial terminal, for example:
+
+```bash
+picocom -b 115200 /dev/ttyUSB0
+# or: screen /dev/ttyUSB0 115200
+```
+
+#### Debugging with GDB (optional)
+
+`st-util` exposes the ST-Link as a GDB server on port 4242. The default build type is `Debug`
+(`-Og -g3`), so the ELF already has full debug info.
+
+```bash
+st-util                                   # terminal 1: start the GDB server
+arm-none-eabi-gdb build/pocat_lektron_sw.elf   # terminal 2 (or gdb-multiarch)
+(gdb) target extended-remote :4242
+(gdb) load                                # flash the ELF
+(gdb) break main
+(gdb) continue
+```
 
 ### Git workflow
 
@@ -293,4 +386,3 @@ Third-party components keep their own licenses: the STM32 HAL, CMSIS and CubeMX-
 BSD-3-Clause (STMicroelectronics, see the `LICENSE` files under `Drivers/`), FreeRTOS is MIT
 (`Middlewares/Third_Party/FreeRTOS/Source/LICENSE`), and the SX126x driver is Revised BSD
 (© 2013–2017 Semtech, per the file headers in `Semtech/`).
->>>>>>> 39c55f4 (Readme created)
