@@ -49,7 +49,7 @@ Never build the default target in `build_test/` (it is the ARM firmware).
 
 ## On-target tests (STM32)
 
-A separate test image, never flight software. PowerShell, from the repo root:
+A separate test image, never flight software. These steps are for Windows (PowerShell, from the repo root); for Linux see [on-target.md](../docs/testing/on-target.md#on-linux).
 
 1. **Build** (all suites, or add `-e POCAT_TT_SUITES=ring,flash_driver`):
    ```powershell
@@ -96,7 +96,7 @@ Bugs found by the tests. Production code is not fixed from test work; the full h
 | KI-27 | `comms/lora_cfg.c` | radio at SF8, config table and timeouts at SF10 | Fixed 2026-12-23: SF8 everywhere |
 | KI-28 | `transceiver/transceiver.c`, `comms/saw.c`, `comms/arq.c` | the beacon could cut the frame on air | Fixed 2026-12-23 |
 | KI-29 | `comms/saw.c`, `transceiver/transceiver.c` | transceiver restarted while waiting for an ACK, LoRa config lost | Fixed 2026-12-23 |
-| KI-30 | `transceiver/transceiver.c` | queues of COMMS read only once: assert at boot, commands lost after a COMMS restart | Fixed 2026-12-23 |
+| KI-30 | `transceiver/transceiver.c` | queues of COMMS read only once: hang at the first telecommand after a boot (seen on the board), commands lost after a COMMS restart | Fixed 2026-12-23 |
 | KI-31 | `comms/tc_handler.c` | any frame, even a late ACK, ran as a telecommand | Fixed 2026-12-23 |
-| KI-32 | `transceiver/transceiver.c` | radio not starting: task deleted twice, crash | Fixed 2026-12-23: retried every 2 s, then a watchdog reset |
+| KI-32 | `transceiver/transceiver.c`, `utils/RadioLib/radiolib_wrapper.cpp` | radio not starting: deaf for good, and nothing reset the board | Fixed 2026-12-23: started again every 2 s, watchdog reset after 10 min |
 | KI-33 | `transceiver/transceiver.c` | receiver restarted every second, long frames lost | Fixed 2026-12-23 |

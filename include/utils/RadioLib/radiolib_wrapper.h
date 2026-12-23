@@ -36,6 +36,7 @@ extern "C" {
 
 /**
  * @brief Initialise the radio hardware.
+ * @note Call it from a task: without a radio it sleeps for about 1 s and returns an error.
  * @returns 0 on success, negative RadioLib error code on failure.
  */
 int16_t RadioLib_Init(void);

@@ -86,9 +86,51 @@ static void radioIrqCallback(void) {
     portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
 }
 
+/** How long the chip may take to answer after a reset: the same time as in RadioLib's SX126x::reset(). */
+#define RADIO_ANSWER_MS     1000u
+
+/**
+ * @brief Resets the chip and tells whether an SX1262 answers.
+ *
+ * radio.begin() insists for 10 s when nothing answers, and keeps the CPU all
+ * that time: EPS and ADCS did not run and the health monitor restarted them
+ * (seen on a Nucleo without a radio). This asks for as long as its first try
+ * does, and accepts the same answers, but it sleeps in between.
+ */
+static bool radioAnswers(void) {
+    hal.pinMode(RADIO_PIN_NSS, hal.GpioModeOutput);
+    hal.digitalWrite(RADIO_PIN_NSS, hal.GpioLevelHigh);
+    hal.pinMode(RADIO_PIN_BUSY, hal.GpioModeInput);
+    hal.pinMode(RADIO_PIN_RESET, hal.GpioModeOutput);
+    hal.digitalWrite(RADIO_PIN_RESET, hal.GpioLevelLow);
+    vTaskDelay(pdMS_TO_TICKS(2));
+    hal.digitalWrite(RADIO_PIN_RESET, hal.GpioLevelHigh);
+
+    const TickType_t start = xTaskGetTickCount();
+    do {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        if (hal.digitalRead(RADIO_PIN_BUSY) == hal.GpioLevelLow) {
+            uint8_t cmd[2] = { RADIOLIB_SX126X_CMD_GET_STATUS, RADIOLIB_SX126X_CMD_NOP };
+            uint8_t in[2]  = { 0x00, 0x00 };
+            hal.digitalWrite(RADIO_PIN_NSS, hal.GpioLevelLow);
+            hal.spiTransfer(cmd, sizeof(cmd), in);
+            hal.digitalWrite(RADIO_PIN_NSS, hal.GpioLevelHigh);
+            if (in[1] != 0x00 && in[1] != 0xFF) {
+                return true;
+            }
+        }
+    } while (xTaskGetTickCount() - start < pdMS_TO_TICKS(RADIO_ANSWER_MS));
+    return false;
+}
+
 extern "C" { // to stop name mangling
 
     int16_t RadioLib_Init(void) {
+        if (!radioAnswers()) {
+            printf("RadioLib_Init: no answer from the radio\r\n");
+            return RADIOLIB_ERR_CHIP_NOT_FOUND;
+        }
+
         printf("RadioLib_Init: calling radio.begin()...\r\n");
 
         // SX1262MB2xAS uses a crystal oscillator (XTAL), not a TCXO.

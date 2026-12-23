@@ -18,6 +18,7 @@
 #include <stdio.h>
 
 #define RADIO_RETRY_MS  2000u    /* between two attempts to start the radio */
+#define RADIO_GIVE_UP_MS 600000u /* without a radio for this long, the watchdog resets the board */
 #define RX_REARM_MS     30000u   /* an idle receiver is restarted this often, in case an interrupt was lost; the beacon does it as often */
 
 _Static_assert(AIR_ACK_FRAME_LEN <= DEDUP_ACK_MAX, "the dedup ring must keep a whole ACK");
@@ -26,32 +27,54 @@ static DedupRing_t s_dedup;
 static bool s_lora_cfg_ready = false;   /**< Set once per boot: a task restarted by the health monitor keeps the LoRa config the ground set. */
 static bool s_rx_armed;                 /**< The receiver runs, and the radio has not been used for anything else since. */
 static TickType_t s_rx_armed_at;        /**< When it was started. */
+static bool s_radio_down;               /**< The last attempt to start the radio failed. Kept over a restart of the task. */
+static TickType_t s_radio_down_since;   /**< When the first of those attempts failed. */
 
 /**
  * @brief Starts the radio with the active LoRa config, trying until it answers.
  *
- * Health is not reported meanwhile. If the radio stays dead, the health
- * monitor restarts this task and the watchdog finally resets the board, the
- * only thing left that could bring the radio back.
+ * The rest of the satellite works on meanwhile. After RADIO_GIVE_UP_MS without
+ * a radio, health is no longer reported: the health monitor restarts this task
+ * and the watchdog resets the board, the last thing that could bring the radio
+ * back.
  */
 static void start_radio(void)
 {
     while (RadioLib_Init() != 0) {
         printf("TRX: radio init failed, next try in %u ms\r\n", (unsigned)RADIO_RETRY_MS);
 
+        if (!s_radio_down) {
+            s_radio_down       = true;
+            s_radio_down_since = xTaskGetTickCount();
+        }
+        if (xTaskGetTickCount() - s_radio_down_since < pdMS_TO_TICKS(RADIO_GIVE_UP_MS)) {
+            health_kick(HEALTH_BIT_TRANSCEIVER);
+        }
+
         uint32_t notif = 0;
         xTaskNotifyWait(0, N_TASK_PAUSE | N_TASK_RESUME, &notif, pdMS_TO_TICKS(RADIO_RETRY_MS));
         (void)tm_check_pause(notif, NULL);   /* the OBC still gets its answer */
     }
 
+    s_radio_down = false;
     lora_cfg_apply_active();
     RadioLib_SetIrqTask(xTaskGetCurrentTaskHandle());
 }
 
-/** @brief Starts the receiver. If the radio refuses, the next pass of the main loop tries again. */
+/**
+ * @brief Starts the receiver.
+ *
+ * A radio that refuses has failed or lost its settings, so it is started again
+ * from the beginning. If it still refuses, the next pass of the main loop tries
+ * again.
+ */
 static void arm_receiver(void)
 {
-    s_rx_armed    = (RadioLib_StartReceive(lora_cfg_active_preamble()) == RADIOLIB_ERR_NONE);
+    s_rx_armed = (RadioLib_StartReceive(lora_cfg_active_preamble()) == RADIOLIB_ERR_NONE);
+    if (!s_rx_armed) {
+        start_radio();
+        s_rx_armed = (RadioLib_StartReceive(lora_cfg_active_preamble()) == RADIOLIB_ERR_NONE);
+    }
     s_rx_armed_at = xTaskGetTickCount();
 }
 
