@@ -26,9 +26,6 @@ void transceiver_task(void *pv_parameters)
 {
     (void)pv_parameters;
 
-    QueueHandle_t rx_q = comms_get_rx_queue();
-    QueueHandle_t tx_q = comms_get_tx_queue();
-
     dedup_init(&s_dedup);
     if (!s_lora_cfg_ready) {
         lora_cfg_init();
@@ -57,6 +54,11 @@ void transceiver_task(void *pv_parameters)
         if (tm_check_pause(notif, NULL)) {
             continue;
         }
+
+        /* Read on every pass: COMMS makes its queues when it starts, which can
+         * be after this task, and makes new ones when it is restarted. */
+        QueueHandle_t rx_q = comms_get_rx_queue();
+        QueueHandle_t tx_q = comms_get_tx_queue();
 
         if (notif & N_TRANSCEIVER_RADIO_IRQ_BIT) {
             uint32_t irq = RadioLib_GetIrqFlags();
