@@ -155,6 +155,8 @@ No requirement text (FLS-*, TTC, SPF) is in this repository. These expectations 
 | 2026-12-23 | d669f04 | frame_kb1, notifications, uptime, comms_frame, flash_driver, ring, task_management (101 cases) | pass=94 fail=7 blocked=0 unplanned_resets=0, result=FAIL. Two consecutive campaigns, the same result in every case | `20261223_d669f04_all_run1.log`, `20261223_d669f04_all_run2.log` (not in the repo) |
 | 2026-12-23 | 875c06d-80MHz | the same, at 80 MHz (only for this run, `main()` started at `CLK_FREQ_80MHZ`) | pass=99 fail=2 blocked=0 unplanned_resets=0, result=FAIL. Two consecutive campaigns, the same result in every case | `20261223_875c06d-80MHz_all_run1.log`, `20261223_875c06d-80MHz_all_run2.log` (not in the repo) |
 
+The tags are the commits as they were when the images were built. Later the branch was rewritten, only to change the commit messages: `d669f04` is now `3b1750d`, and `875c06d` is `09d19d3`.
+
 ### The 7 failures of 2026-12-23
 
 | Case | Why |
