@@ -5,6 +5,7 @@
  */
 
 #include "radio_link.h"
+#include "comms.h"
 #include "health.h"
 #include "notifications.h"
 #include "radiolib_wrapper.h"
@@ -70,4 +71,17 @@ bool radio_link_transmit(const uint8_t *frame, uint8_t len)
         printf("TRX: no TX_DONE after %u ms\r\n", (unsigned)TX_DONE_TIMEOUT_MS);
     }
     return sent;
+}
+
+void radio_link_forward(QueueHandle_t rx_q, const AirFrame_t *frame, int16_t rssi, int8_t snr)
+{
+    if (rx_q == NULL || frame->type == AIR_ACK || frame->type == AIR_NACK) {
+        return;
+    }
+
+    RxAirFrame_t pkt;
+    pkt.air  = *frame;
+    pkt.rssi = rssi;
+    pkt.snr  = snr;
+    xQueueSend(rx_q, &pkt, 0);
 }

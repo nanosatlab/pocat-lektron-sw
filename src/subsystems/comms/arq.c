@@ -197,13 +197,7 @@ static bool arq_wait_data_ack(QueueHandle_t rx_q, uint32_t timeout_ms,
         }
 
         /* Not our DATA_ACK — forward to comms for regular processing */
-        if (rx_q != NULL) {
-            RxAirFrame_t pkt;
-            pkt.air  = f;
-            pkt.rssi = rssi;
-            pkt.snr  = snr;
-            xQueueSend(rx_q, &pkt, 0);
-        }
+        radio_link_forward(rx_q, &f, rssi, snr);
         RadioLib_StartReceive(lora_cfg_active_preamble());
     }
 }
@@ -267,13 +261,7 @@ static saw_result_t arq_saw_frame(const uint8_t *frame, uint8_t frame_len,
                 return SAW_NACKED;
             }
 
-            if (rx_q != NULL) {
-                RxAirFrame_t pkt;
-                pkt.air  = f;
-                pkt.rssi = rssi;
-                pkt.snr  = snr;
-                xQueueSend(rx_q, &pkt, 0);
-            }
+            radio_link_forward(rx_q, &f, rssi, snr);
             RadioLib_StartReceive(lora_cfg_active_preamble());
         }
     }

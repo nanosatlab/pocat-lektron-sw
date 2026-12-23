@@ -79,13 +79,7 @@ saw_result_t saw_send(const uint8_t *frame, uint8_t frame_len,
             }
 
             /* Non-matching frame — forward to comms and keep waiting */
-            if (rx_q != NULL) {
-                RxAirFrame_t pkt;
-                pkt.air  = decoded;
-                pkt.rssi = rssi;
-                pkt.snr  = snr;
-                xQueueSend(rx_q, &pkt, 0);
-            }
+            radio_link_forward(rx_q, &decoded, rssi, snr);
             RadioLib_StartReceive(lora_cfg_active_preamble());
         }
         /* Timeout on this attempt — loop for retransmit if attempts remain */

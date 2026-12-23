@@ -104,14 +104,7 @@ void transceiver_task(void *pv_parameters)
                             radio_link_transmit(ack_buf, ack_len);
                         }
 
-                        /* Forward all non-ACK/NACK frames to comms */
-                        if (frame.type != AIR_ACK && frame.type != AIR_NACK) {
-                            RxAirFrame_t pkt;
-                            pkt.air  = frame;
-                            pkt.rssi = rssi;
-                            pkt.snr  = snr;
-                            xQueueSend(rx_q, &pkt, 0);
-                        }
+                        radio_link_forward(rx_q, &frame, rssi, snr);
                     }
                 }
             }

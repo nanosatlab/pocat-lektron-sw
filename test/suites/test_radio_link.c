@@ -1,12 +1,13 @@
 /**
  * @file test_radio_link.c
- * @brief Host tests for the steps shared by everything that drives the radio: waiting for its interrupt and sending one frame.
+ * @brief Host tests for the steps shared by everything that drives the radio: waiting for its interrupt, sending one frame, passing a received one on.
  * @date 2026-12-23
  *
  * @details
  * **What is under test**
- * - src/subsystems/comms/radio_link.c: radio_link_wait_irq() and
- *   radio_link_transmit(), used by the transceiver's main loop, saw.c and arq.c.
+ * - src/subsystems/comms/radio_link.c: radio_link_wait_irq(),
+ *   radio_link_transmit() and radio_link_forward(), used by the transceiver's
+ *   main loop, saw.c and arq.c.
  *
  * **How it is built** (see test/CMakeLists.txt)
  * - radio_link.c is `#include`d below.
@@ -248,6 +249,55 @@ void test_transmit_of_a_refused_frame_fails_at_once(void)
     TEST_ASSERT_EQUAL_UINT32(1000, xTaskGetTickCount());
 }
 
+/* ---- radio_link_forward() ---- */
+
+/** @brief A telecommand reaches COMMS whole, with its RSSI and SNR. */
+void test_forward_passes_a_telecommand_on(void)
+{
+    QueueHandle_t q = xQueueCreate(COMMS_QUEUE_LEN, sizeof(RxAirFrame_t));
+    AirFrame_t f = { .type = AIR_TC, .seq = 7, .len = 2, .payload = { AIR_BODY_VER, TC_PING } };
+    RxAirFrame_t got;
+
+    radio_link_forward(q, &f, -101, -6);
+
+    TEST_ASSERT_EQUAL(pdTRUE, xQueueReceive(q, &got, 0));
+    TEST_ASSERT_EQUAL_MEMORY(&f, &got.air, sizeof(f));
+    TEST_ASSERT_EQUAL_INT16(-101, got.rssi);
+    TEST_ASSERT_EQUAL_INT8(-6, got.snr);
+}
+
+/**
+ * @brief A late ACK or NACK goes nowhere.
+ * @details The second body byte of an ACK is the sequence number it
+ * acknowledges, and in a telecommand that byte is the command. Before the fix
+ * COMMS ran a late ACK of frame 3 as telecommand 3, a state change.
+ */
+void test_forward_drops_ack_and_nack(void)
+{
+    QueueHandle_t q = xQueueCreate(COMMS_QUEUE_LEN, sizeof(RxAirFrame_t));
+    AirFrame_t f = { .type = AIR_ACK, .len = 3, .payload = { AIR_TM, 3, 0 } };
+    RxAirFrame_t got;
+
+    radio_link_forward(q, &f, -80, 5);
+    f.type = AIR_NACK;
+    radio_link_forward(q, &f, -80, 5);
+
+    TEST_ASSERT_EQUAL(pdFALSE, xQueueReceive(q, &got, 0));
+}
+
+/** @brief Without a queue the frame is dropped; with a full one the task does not wait for room. */
+void test_forward_never_blocks(void)
+{
+    QueueHandle_t q = xQueueCreate(1, sizeof(RxAirFrame_t));
+    AirFrame_t f = { .type = AIR_TC, .len = 2 };
+
+    radio_link_forward(NULL, &f, 0, 0);
+    radio_link_forward(q, &f, 0, 0);
+    radio_link_forward(q, &f, 0, 0);
+
+    TEST_ASSERT_EQUAL_UINT32(1000, xTaskGetTickCount());
+}
+
 /** @brief Runs the suite. */
 int main(int argc, char **argv)
 {
@@ -264,5 +314,8 @@ int main(int argc, char **argv)
     POCAT_RUN_TEST(test_transmit_is_not_cut_by_another_frame_to_send);
     POCAT_RUN_TEST(test_transmit_without_tx_done_fails);
     POCAT_RUN_TEST(test_transmit_of_a_refused_frame_fails_at_once);
+    POCAT_RUN_TEST(test_forward_passes_a_telecommand_on);
+    POCAT_RUN_TEST(test_forward_drops_ack_and_nack);
+    POCAT_RUN_TEST(test_forward_never_blocks);
     return POCAT_END();
 }

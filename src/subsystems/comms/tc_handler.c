@@ -190,7 +190,9 @@ static void enqueue_tm(uint8_t tm_id, const uint8_t *tm_body, uint8_t body_len,
 
 void tc_process(const AirFrame_t *frame)
 {
-    if (frame->len < 2) {
+    /* Any other type has something else where a telecommand has its ID: the
+     * telemetry of the other PoCat would run as a state change. */
+    if (frame->type != AIR_TC || frame->len < 2) {
         return;
     }
 
