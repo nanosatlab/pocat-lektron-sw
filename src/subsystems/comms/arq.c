@@ -6,6 +6,7 @@
 #include "lora_cfg.h"
 #include "comms.h"
 #include "health.h"
+#include "radio_link.h"
 #include "radiolib_wrapper.h"
 #include "notifications.h"
 #include "task_management.h"
@@ -125,18 +126,6 @@ static void ul_store(transfer_type_t type, const uint8_t *data, uint32_t len)
 
 /* ---- Low-level TX helpers (called from transceiver_task context) ---- */
 
-#define TX_DONE_TIMEOUT_MS  5000u
-
-static void arq_tx_raw(const uint8_t *buf, uint8_t len)
-{
-    RadioLib_Standby();
-    xTaskNotifyStateClear(NULL);
-    RadioLib_StartTransmit((uint8_t *)buf, len);
-    xTaskNotifyWait(0, N_TRANSCEIVER_RADIO_IRQ_BIT, NULL,
-                    pdMS_TO_TICKS(TX_DONE_TIMEOUT_MS));
-    RadioLib_ClearIrqFlags(RADIOLIB_SX126X_IRQ_ALL);
-}
-
 /* CAD + transmit + wait TX_DONE for one DATA block. */
 static void arq_send_data_block(uint8_t session_id, uint16_t block_idx,
                                  uint8_t block_size, uint8_t actual_size,
@@ -157,7 +146,7 @@ static void arq_send_data_block(uint8_t session_id, uint16_t block_idx,
     if (frame_len == 0u) { return; }
 
     if (cad_precheck() == CAD_RESULT_FREE) {
-        arq_tx_raw(frame_buf, frame_len);
+        radio_link_transmit(frame_buf, frame_len);
     }
     /* else: CAD busy — skip block; GS will re-request it via DATA_ACK bitmap */
 }
@@ -172,16 +161,7 @@ static bool arq_wait_data_ack(QueueHandle_t rx_q, uint32_t timeout_ms,
     for (;;) {
         TickType_t now  = xTaskGetTickCount();
         TickType_t rem  = (deadline > now) ? (deadline - now) : 0u;
-        if (rem == 0u) { return false; }
-
-        uint32_t irq_notif = 0u;
-        TickType_t wait = (rem > pdMS_TO_TICKS(2000u)) ? pdMS_TO_TICKS(2000u) : rem;
-        BaseType_t got = xTaskNotifyWait(0u, N_TRANSCEIVER_RADIO_IRQ_BIT,
-                                          &irq_notif, wait);
-        health_kick(HEALTH_BIT_TRANSCEIVER);
-        if (got != pdTRUE || !(irq_notif & N_TRANSCEIVER_RADIO_IRQ_BIT)) {
-            continue;
-        }
+        if (rem == 0u || !radio_link_wait_irq(rem)) { return false; }
 
         uint32_t irq = RadioLib_GetIrqFlags();
         RadioLib_ClearIrqFlags(RADIOLIB_SX126X_IRQ_ALL);
@@ -249,21 +229,14 @@ static saw_result_t arq_saw_frame(const uint8_t *frame, uint8_t frame_len,
             return SAW_CAD_FAIL;
         }
 
-        arq_tx_raw(tmp, frame_len);
+        radio_link_transmit(tmp, frame_len);
         RadioLib_StartReceive(lora_cfg_active_preamble());
 
         TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
         for (;;) {
             TickType_t now = xTaskGetTickCount();
             TickType_t rem = (deadline > now) ? (deadline - now) : 0u;
-            if (rem == 0u) { break; }
-
-            uint32_t notif = 0u;
-            if (xTaskNotifyWait(0u, N_TRANSCEIVER_RADIO_IRQ_BIT,
-                                &notif, rem) != pdTRUE) {
-                break;
-            }
-            if (!(notif & N_TRANSCEIVER_RADIO_IRQ_BIT)) { continue; }
+            if (rem == 0u || !radio_link_wait_irq(rem)) { break; }
 
             uint32_t irq = RadioLib_GetIrqFlags();
             RadioLib_ClearIrqFlags(RADIOLIB_SX126X_IRQ_ALL);

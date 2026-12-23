@@ -8,32 +8,19 @@
 #include "saw.h"
 #include "arq.h"
 #include "lora_cfg.h"
+#include "radio_link.h"
 #include "radiolib_wrapper.h"
 #include "health.h"
 #include "notifications.h"
 #include "task_management.h"
 #include "types.h"
-#include <string.h>
 #include <stdbool.h>
 #include <stdio.h>
-
-#define TX_DONE_TIMEOUT_MS  5000u
 
 _Static_assert(AIR_ACK_FRAME_LEN <= DEDUP_ACK_MAX, "the dedup ring must keep a whole ACK");
 
 static DedupRing_t s_dedup;
-
-static void transmit_and_wait(uint8_t *buf, uint8_t len)
-{
-    RadioLib_Standby();
-    /* Discard any stale notification (e.g. CAD_DONE from cad_precheck) before
-     * starting TX — must be before StartTransmit to avoid racing with TX_DONE. */
-    xTaskNotifyStateClear(NULL);
-    RadioLib_StartTransmit(buf, len);
-    xTaskNotifyWait(0, N_TRANSCEIVER_RADIO_IRQ_BIT, NULL,
-                    pdMS_TO_TICKS(TX_DONE_TIMEOUT_MS));
-    RadioLib_ClearIrqFlags(RADIOLIB_SX126X_IRQ_ALL);
-}
+static bool s_lora_cfg_ready = false;   /**< Set once per boot: a task restarted by the health monitor keeps the LoRa config the ground set. */
 
 void transceiver_task(void *pv_parameters)
 {
@@ -43,7 +30,10 @@ void transceiver_task(void *pv_parameters)
     QueueHandle_t tx_q = comms_get_tx_queue();
 
     dedup_init(&s_dedup);
-    lora_cfg_init();
+    if (!s_lora_cfg_ready) {
+        lora_cfg_init();
+        s_lora_cfg_ready = true;
+    }
 
     if (RadioLib_Init() != 0) {
         printf("TRX: radio init failed\r\n");
@@ -96,9 +86,7 @@ void transceiver_task(void *pv_parameters)
                             if (dedup_check(&s_dedup, frame.type, frame.seq,
                                             &cached_ack, &cached_len)) {
                                 /* Retransmit the cached ACK/NACK */
-                                uint8_t ack_buf[AIR_FRAME_MAX];
-                                memcpy(ack_buf, cached_ack, cached_len);
-                                transmit_and_wait(ack_buf, cached_len);
+                                radio_link_transmit(cached_ack, cached_len);
                                 RadioLib_StartReceive(lora_cfg_active_preamble());
                                 goto next_event;
                             }
@@ -111,7 +99,7 @@ void transceiver_task(void *pv_parameters)
                                                              frame.seq);
                             dedup_add(&s_dedup, frame.type, frame.seq,
                                       ack_buf, ack_len);
-                            transmit_and_wait(ack_buf, ack_len);
+                            radio_link_transmit(ack_buf, ack_len);
                         }
 
                         /* Forward all non-ACK/NACK frames to comms */
@@ -139,7 +127,7 @@ next_event:
             while (xQueueReceive(tx_q, &entry, 0) == pdTRUE) {
                 if (!entry.needs_ack) {
                     if (cad_precheck() == CAD_RESULT_FREE) {
-                        transmit_and_wait(entry.frame, entry.frame_len);
+                        radio_link_transmit(entry.frame, entry.frame_len);
                     } else {
                         printf("TRX: CAD giveup (fire-and-forget)\r\n");
                     }

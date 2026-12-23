@@ -73,6 +73,8 @@ pocat_add_suite(test_state_machine LABEL obc              # suite #includes stat
           ${SRC_DIR}/subsystems/obdh/param_store.c ${SRC_DIR}/utils/crc32.c mocks/fake_flash_driver.c)
 pocat_add_suite(test_comms_frame LABEL comms              # suite #includes auth.c (static sha256/hmac)
   SOURCES ${SRC_DIR}/subsystems/comms/frame.c ${SRC_DIR}/subsystems/comms/dedup.c)
+pocat_add_suite(test_radio_link LABEL comms               # suite #includes radio_link.c and fakes the radio driver and health_kick()
+  INCLUDES ${CMAKE_SOURCE_DIR}/external/RadioLib/src)      # TypeDef.h, needed by radiolib_wrapper.h
 pocat_add_suite(test_param_store LABEL obdh               # fake_flash_driver.c replaces the flash driver
   SOURCES ${SRC_DIR}/subsystems/obdh/param_store.c ${SRC_DIR}/utils/crc32.c mocks/fake_flash_driver.c)
 pocat_add_suite(test_ring LABEL obdh                      # fake_flash_driver.c replaces the flash driver

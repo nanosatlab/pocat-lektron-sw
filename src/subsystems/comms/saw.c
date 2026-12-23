@@ -3,15 +3,13 @@
 #include "frame.h"
 #include "cad.h"
 #include "lora_cfg.h"
+#include "radio_link.h"
 #include "radiolib_wrapper.h"
-#include "notifications.h"
 #include "comms.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <string.h>
 #include <stdint.h>
-
-#define TX_DONE_TIMEOUT_MS  5000u
 
 saw_result_t saw_send(const uint8_t *frame, uint8_t frame_len,
                       uint8_t own_seq, uint8_t own_type,
@@ -35,15 +33,7 @@ saw_result_t saw_send(const uint8_t *frame, uint8_t frame_len,
             printf("SAW: retransmission attempt %u\r\n", (unsigned)attempt);
         }
 
-        RadioLib_Standby();
-        /* For attempt 0: discard stale CAD_DONE notification from cad_precheck.
-         * Must be before StartTransmit to avoid racing with TX_DONE. */
-        xTaskNotifyStateClear(NULL);
-        RadioLib_StartTransmit(tmp_frame, frame_len);
-        xTaskNotifyWait(0, N_TRANSCEIVER_RADIO_IRQ_BIT, NULL,
-                        pdMS_TO_TICKS(TX_DONE_TIMEOUT_MS));
-        RadioLib_ClearIrqFlags(RADIOLIB_SX126X_IRQ_ALL);
-
+        radio_link_transmit(tmp_frame, frame_len);
         RadioLib_StartReceive(lora_cfg_active_preamble());
 
         TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
@@ -51,19 +41,8 @@ saw_result_t saw_send(const uint8_t *frame, uint8_t frame_len,
         for (;;) {
             TickType_t now = xTaskGetTickCount();
             TickType_t remaining = (deadline > now) ? (deadline - now) : 0u;
-            if (remaining == 0u) {
+            if (remaining == 0u || !radio_link_wait_irq(remaining)) {
                 break;
-            }
-
-            uint32_t irq_notif = 0;
-            BaseType_t got = xTaskNotifyWait(0, N_TRANSCEIVER_RADIO_IRQ_BIT,
-                                             &irq_notif, remaining);
-            if (got != pdTRUE) {
-                break;
-            }
-
-            if (!(irq_notif & N_TRANSCEIVER_RADIO_IRQ_BIT)) {
-                continue;
             }
 
             uint32_t irq = RadioLib_GetIrqFlags();
