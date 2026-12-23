@@ -1,6 +1,7 @@
 #include "lora_cfg.h"
 #include "radiolib_wrapper.h"
 #include "time.h"
+#include "timing.h"
 #include <stdbool.h>
 
 /* §9.4 safety constraints. */
@@ -62,23 +63,23 @@ static void apply_to_radio(const LoraConfig_t *c)
 
 void lora_cfg_init(void)
 {
-    /* Defaults match the hard-coded values that transceiver.c installs at
-     * boot (RF_FREQUENCY, LORA_*_DEFAULT, TX_OUTPUT_POWER). CFG_ID=1 is the
-     * first committed config.
-     * SF10 (not the original SF8) per the bench test campaign: SF11/12
-     * showed a sharp, unexplained reliability cliff (see ir-report/
-     * test-campaign.md) — SF9/SF10 were consistently clean, SF10 chosen for
-     * the larger link margin. */
+    /* The flight defaults, defined only here: the transceiver puts them on the
+     * radio when it starts (lora_cfg_apply_active()), and an auto-revert comes
+     * back to them. CFG_ID=1 is the first committed config.
+     * SF8 is the flight default (decided 2026-12-23), as on the ground station.
+     * The bench campaign that preferred SF10 (ir-report/test-campaign.md) ran
+     * while the receiver restarted every second, which loses more frames the
+     * longer they are: repeat it before choosing a higher SF. */
     LoraConfig_t boot = {
         .cfg_id           = 0x01u,
         .target           = 0x01u,
         .frequency_hz     = 868000000ul,
-        .sf               = 10u,
+        .sf               = LORA_SF_DEFAULT,
         .bw               = 0u,
-        .cr               = 1u,
+        .cr               = LORA_CR_DEFAULT,
         .tx_power_dbm     = 18,
-        .preamble_symbols = 64u,
-        .crc_on           = 1u,
+        .preamble_symbols = LORA_PRE_DEFAULT,
+        .crc_on           = LORA_CRC_DEFAULT,
         .iq_inverted      = 0u,
         .sync_word        = 0x12u,
         .commit_at_unix   = 0u,
@@ -87,6 +88,11 @@ void lora_cfg_init(void)
     s_committed = boot;
     s_previous  = boot;
     s_state     = SLOT_STATE_IDLE;
+}
+
+void lora_cfg_apply_active(void)
+{
+    apply_to_radio(&s_committed);
 }
 
 lora_cfg_result_t lora_cfg_parse(const uint8_t *body, LoraConfig_t *out)

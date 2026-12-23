@@ -12,16 +12,11 @@
 #include "health.h"
 #include "notifications.h"
 #include "task_management.h"
-#include "timing.h"
 #include "types.h"
 #include <string.h>
 #include <stdbool.h>
 #include <stdio.h>
 
-#define RF_FREQUENCY        868000000ul
-#define TX_OUTPUT_POWER     18
-#define LORA_BW_CODE        0
-#define LORA_IQ_INV         0
 #define TX_DONE_TIMEOUT_MS  5000u
 
 static DedupRing_t s_dedup;
@@ -54,27 +49,10 @@ void transceiver_task(void *pv_parameters)
         return;
     }
 
-    RadioLib_SetChannel(RF_FREQUENCY);
-
-    RadioLib_SetTxConfig(
-        LORA_SF_DEFAULT,
-        LORA_CR_DEFAULT,
-        TX_OUTPUT_POWER,
-        LORA_BW_CODE,
-        LORA_IQ_INV,
-        LORA_CRC_DEFAULT,
-        LORA_PRE_DEFAULT);
-
-    RadioLib_SetRxConfig(
-        LORA_SF_DEFAULT,
-        LORA_CR_DEFAULT,
-        LORA_BW_CODE,
-        LORA_IQ_INV,
-        LORA_CRC_DEFAULT,
-        LORA_PRE_DEFAULT);
+    lora_cfg_apply_active();
 
     RadioLib_SetIrqTask(xTaskGetCurrentTaskHandle());
-    RadioLib_StartReceive(LORA_PRE_DEFAULT);
+    RadioLib_StartReceive(lora_cfg_active_preamble());
 
     for (;;) {
         uint32_t notif = 0;

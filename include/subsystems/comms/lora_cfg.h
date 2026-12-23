@@ -42,6 +42,10 @@ typedef enum {
  * Must be called once before any other lora_cfg_* call. */
 void lora_cfg_init(void);
 
+/* Put the active (committed) config on the radio. Called from the transceiver
+ * task each time it starts the radio; commits and reverts do it themselves. */
+void lora_cfg_apply_active(void);
+
 /* Parse a 21-byte §9.2 config struct (without BODY_VER — that lives in the
  * outer TC body header). Returns LORA_CFG_REJECTED on range violation. */
 lora_cfg_result_t lora_cfg_parse(const uint8_t *body21, LoraConfig_t *out);
