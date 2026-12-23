@@ -17,10 +17,33 @@
 #include <stdbool.h>
 #include <stdio.h>
 
+#define RADIO_RETRY_MS  2000u    /* between two attempts to start the radio */
+
 _Static_assert(AIR_ACK_FRAME_LEN <= DEDUP_ACK_MAX, "the dedup ring must keep a whole ACK");
 
 static DedupRing_t s_dedup;
 static bool s_lora_cfg_ready = false;   /**< Set once per boot: a task restarted by the health monitor keeps the LoRa config the ground set. */
+
+/**
+ * @brief Starts the radio with the active LoRa config, trying until it answers.
+ *
+ * Health is not reported meanwhile. If the radio stays dead, the health
+ * monitor restarts this task and the watchdog finally resets the board, the
+ * only thing left that could bring the radio back.
+ */
+static void start_radio(void)
+{
+    while (RadioLib_Init() != 0) {
+        printf("TRX: radio init failed, next try in %u ms\r\n", (unsigned)RADIO_RETRY_MS);
+
+        uint32_t notif = 0;
+        xTaskNotifyWait(0, N_TASK_PAUSE | N_TASK_RESUME, &notif, pdMS_TO_TICKS(RADIO_RETRY_MS));
+        (void)tm_check_pause(notif, NULL);   /* the OBC still gets its answer */
+    }
+
+    lora_cfg_apply_active();
+    RadioLib_SetIrqTask(xTaskGetCurrentTaskHandle());
+}
 
 void transceiver_task(void *pv_parameters)
 {
@@ -32,15 +55,7 @@ void transceiver_task(void *pv_parameters)
         s_lora_cfg_ready = true;
     }
 
-    if (RadioLib_Init() != 0) {
-        printf("TRX: radio init failed\r\n");
-        vTaskDelete(NULL);
-        return;
-    }
-
-    lora_cfg_apply_active();
-
-    RadioLib_SetIrqTask(xTaskGetCurrentTaskHandle());
+    start_radio();
     RadioLib_StartReceive(lora_cfg_active_preamble());
 
     for (;;) {
