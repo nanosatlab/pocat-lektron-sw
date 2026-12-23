@@ -10,9 +10,10 @@ It needs only the Python standard library.
 Rules:
   * Lines before the first TT:BEGIN are ignored. A TT:CASE or TT:END seen before it (the board's
     repeated TT:SUMMARY of an old run, for example) gives a warning and is never evaluated.
-  * A TT:BEGIN right after a TT:REBOOT is a planned reboot. A TT:BEGIN without it, with the same
-    run id, is an unplanned reset: it is counted and the capture goes on. A TT:BEGIN with a new run
-    id starts a new run (the board was reset by hand or powered again): results are cleared.
+  * The first TT:BEGIN after a TT:REBOOT is a planned reboot (the board prints a TT:INFO line
+    between them). A TT:BEGIN without it, with the same run id, is an unplanned reset: it is counted
+    and the capture goes on. A TT:BEGIN with a new run id starts a new run (the board was reset by
+    hand or powered again): results are cleared.
   * TT:FATAL stack_overflow is recorded and the capture goes on (the watchdog resets the board and
     the next boot reports the case as FAIL). Any other TT:FATAL ends the capture with code 2.
   * TT:END decides the result. TT:SUMMARY lines are ignored.
@@ -112,8 +113,9 @@ class Campaign:
             if line.startswith(("TT:CASE", "TT:END", "TT:SUMMARY")):
                 say("WARNING: '%s' before any TT:BEGIN ignored (old output)." % line.split(" ")[0])
             return None
-        self.after_reboot = line.startswith("TT:REBOOT")
-        if line.startswith("TT:CASE"):
+        if line.startswith("TT:REBOOT"):
+            self.after_reboot = True                               # used up by the next TT:BEGIN
+        elif line.startswith("TT:CASE"):
             self.case(line)
         elif line.startswith("TT:FATAL"):
             if "stack_overflow" not in line:
@@ -142,7 +144,8 @@ def main():
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--log", help="log file (default: build_target_test/<date>_<time>_tt.log; rename it <date>_<tag>_<suites>.log, TS-12)")
     ap.add_argument("--csv", help="CSV file with one row per case (default: none)")
-    ap.add_argument("--idle", type=float, default=120, metavar="S", help="seconds without any line before giving up (default 120)")
+    ap.add_argument("--idle", type=float, default=240, metavar="S",
+                    help="seconds without any line before giving up (default 240: a case prints nothing until it ends, and the longest limit is 180 s)")
     ap.add_argument("--total", type=float, default=0, metavar="S", help="seconds in total before giving up (default 0: no limit)")
     a = ap.parse_args()
 

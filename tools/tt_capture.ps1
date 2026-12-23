@@ -10,9 +10,10 @@ include/target_test/target_test.h (TS-11 of test/README.md).
 Rules:
   * Lines before the first TT:BEGIN are ignored. A TT:CASE or TT:END seen before it (the board's
     repeated TT:SUMMARY of an old run, for example) gives a warning and is never evaluated.
-  * A TT:BEGIN right after a TT:REBOOT is a planned reboot. A TT:BEGIN without it, with the same
-    run id, is an unplanned reset: it is counted and the capture goes on. A TT:BEGIN with a new run
-    id starts a new run (the board was reset by hand or powered again): results are cleared.
+  * The first TT:BEGIN after a TT:REBOOT is a planned reboot (the board prints a TT:INFO line
+    between them). A TT:BEGIN without it, with the same run id, is an unplanned reset: it is counted
+    and the capture goes on. A TT:BEGIN with a new run id starts a new run (the board was reset by
+    hand or powered again): results are cleared.
   * TT:FATAL stack_overflow is recorded and the capture goes on (the watchdog resets the board and
     the next boot reports the case as FAIL). Any other TT:FATAL ends the capture with code 2.
   * TT:END decides the result. TT:SUMMARY lines are ignored.
@@ -39,7 +40,8 @@ Path of the log file. Default: build_target_test\<yyyyMMdd_HHmmss>_tt.log (the e
 Path of a CSV file with one row per case. Default: none.
 
 .PARAMETER IdleTimeoutSec
-Seconds without any line before giving up. Default 120.
+Seconds without any line before giving up. Default 240: a case prints nothing until it ends, and the
+longest time limit of a case is 180 s.
 
 .PARAMETER TotalTimeoutSec
 Seconds in total before giving up. Default 0 (no limit).
@@ -58,7 +60,7 @@ param(
     [int]$Baud = 115200,
     [string]$Log = ("build_target_test\{0}_tt.log" -f (Get-Date -Format "yyyyMMdd_HHmmss")),
     [string]$Csv = "",
-    [int]$IdleTimeoutSec = 120,
+    [int]$IdleTimeoutSec = 240,
     [int]$TotalTimeoutSec = 0,
     [string]$ReplayFile = ""
 )
@@ -112,7 +114,7 @@ $start = Get-Date
 $lastLine = Get-Date
 
 function Read-NextLine {
-    if ($replay -ne $null) {
+    if ($null -ne $replay) {   # this order: an empty queue is not $null
         if ($replay.Count -eq 0) { return $null }
         return $replay.Dequeue()
     }
@@ -168,8 +170,7 @@ try {
             }
             continue
         }
-        if ($line -like "TT:REBOOT*") { $afterReboot = $true; continue }
-        $afterReboot = $false
+        if ($line -like "TT:REBOOT*") { $afterReboot = $true; continue }   # used up by the next TT:BEGIN
         if ($line -like "TT:CASE*") {
             if ($line -match "FAIL|BLOCKED") {
                 if ($line -match "^TT:CASE \S+ (FAIL|BLOCKED)") { $failLines.Add($line) }
