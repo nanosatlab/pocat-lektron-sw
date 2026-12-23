@@ -100,3 +100,4 @@ Bugs found by the tests. Production code is not fixed from test work; the full h
 | KI-31 | `comms/tc_handler.c` | any frame, even a late ACK, ran as a telecommand | Fixed 2026-12-23 |
 | KI-32 | `transceiver/transceiver.c`, `utils/RadioLib/radiolib_wrapper.cpp` | radio not starting: deaf for good, and nothing reset the board | Fixed 2026-12-23: started again every 2 s, watchdog reset after 10 min |
 | KI-33 | `transceiver/transceiver.c` | receiver restarted every second, long frames lost | Fixed 2026-12-23 |
+| KI-34 | hardware (OBC/COMMS board or ground radio) | the satellite hears the ground station about 35 dB weaker than expected | **Open**: not caused by the firmware |

@@ -170,6 +170,21 @@ The slow search also shows in flight code: with 100 blocks stored, one telemetry
 
 At 80 MHz, the clock of Nominal, only the two `task_management` cases fail, and a campaign takes about 1 min 50 s. The pause then lasts 10.004 s. So the five time-outs come from the limits at 2 MHz, not from the code under test.
 
+## Over the air (satellite board, 2026-12-23)
+
+The transceiver fixes (KI-27 to KI-33) were also tested on the OBC/COMMS board of the HIL bench, against the lab's ground radio (CubeCell, 868 MHz, SF8, 10 dBm), with an antenna on both. The script played the ground station and signed its frames with the development key.
+
+| | `obdh-compression-wip`, with only KI-30 repaired | `fix/transceiver` |
+|---|---|---|
+| Telecommands of 154 bytes acknowledged | 22 of 45 | 45 of 45 |
+| Telecommands of 15 bytes acknowledged | 42 of 45 | 44 of 45 |
+| Late ACK of another frame | runs as `TC_PING` | ignored |
+| LoRa change that reverts by itself | no answer on SF8 afterwards | answers |
+| Ground silent for 25 s; beacon due during telemetry (3 times) | no failure this time | no failure |
+| State changes, telemetry of another satellite, TLE upload, 8 KB download, 77 random telecommands | not run | all pass, 72 of the 77 acknowledged |
+
+Without the repair of KI-30, `obdh-compression-wip` hangs at the first telecommand on this board too. The check in `RadioLib_Init()` that a chip answers works with the real SX1262. The satellite hears the ground station much more weakly than it should: see KI-34.
+
 ## KB-1 before/after procedure
 
 To show that `frame_kb1` catches KB-1, build a "before" image from the buggy `frame.c` of the commit before the fix, without touching the working tree. The fix was committed in `6007fca`; the buggy `frame.c` is in its parent `49a1e6e`, so use `49a1e6e` as `<commit-before-the-fix>`:
