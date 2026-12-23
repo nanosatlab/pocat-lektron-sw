@@ -4,10 +4,10 @@ Flight software for the <sup>po</sup>CAT PocketQube, developed at the Nano-Satel
 Laboratory ([NanoSat Lab](https://nanosatlab.upc.edu/en)), Universitat Politècnica de Catalunya —
 UPC BarcelonaTech, as part of the IEEE Open PocketQube Kit.
 
-The application is a FreeRTOS-based system running on an **STM32L476RG** (Cortex-M4F, 80 MHz,
-1 MB flash / 128 KB SRAM). Each satellite subsystem — OBC, COMMS, ADCS, EPS and the two payloads —
-is implemented as an independent RTOS task that exchanges task notifications, event-group flags and
-queue messages with the others.
+The application is a FreeRTOS-based system running on an **STM32L476RG** (Cortex-M4F, up to
+80 MHz, 1 MB flash / 128 KB SRAM), built with CMake and the GNU Arm toolchain. Each satellite
+subsystem — OBC, OBDH, COMMS, transceiver, beacon, EPS, ADCS and payload — runs as an independent
+RTOS task, coordinated by the OBC task through task notifications, event groups and queues.
 
 Extended project documentation lives in the
 [NanoSat Lab wiki](https://wiki.nanosatlab.space/shelves/ieee-open-pocketqube-kit).
@@ -19,8 +19,12 @@ Extended project documentation lives in the
 1. [Status](#status)
 2. [Hardware](#hardware)
 3. [Software architecture](#software-architecture)
+   - [Boot sequence](#boot-sequence)
    - [Task table](#task-table)
+   - [OBC state machine](#obc-state-machine)
+   - [Task management and health monitoring](#task-management-and-health-monitoring)
    - [Inter-task communication](#inter-task-communication)
+   - [COMMS](#comms)
    - [Non-volatile memory map](#non-volatile-memory-map)
 4. [Repository layout](#repository-layout)
 5. [Getting started](#getting-started)
@@ -36,102 +40,141 @@ Extended project documentation lives in the
 ## Status
 
 This repository holds code that is either validated or actively under development. Maturity varies a
-lot between subsystems, so read `Core/Src/main.c` before assuming a subsystem runs.
+lot between subsystems:
 
-Only a subset of the tasks is created at boot; the rest are present in the source but commented out
-in `main()` (`Core/Src/main.c:132`):
+| Task          | Status                                                                                  |
+|---------------|-----------------------------------------------------------------------------------------|
+| `OBC`         | Working: boot, state machine, task management, health monitoring, clock switching.      |
+| `OBDH`        | Working: serialises all flash access through a request queue; telemetry history partly implemented. |
+| `COMMS`       | Working: TT&C v2 telecommand processing, telemetry building, ARQ downlink.              |
+| `TRANSCEIVER` | Working: interrupt-driven SX1262 driver task (RadioLib), link-layer ACK / stop-and-wait.|
+| `BEACON`      | Working: periodic beacon every 30 s (`BEACON_PERIOD_MS`), period configurable by TC.    |
+| `EPS`         | Skeleton: notification handling only; battery gauge (DS2782) reads and heater control are TODO. |
+| `ADCS`        | Skeleton: IDLE / DETUMBLING / NADIR states exist, control laws are TODO.                |
+| `PAYLOAD`     | Skeleton: activate/deactivate notifications only.                                       |
 
-| Task      | Created at boot | Notes                                                        |
-|-----------|-----------------|--------------------------------------------------------------|
-| `FLASH`   | Yes             | Gatekeeper for all non-volatile writes.                      |
-| `COMMS`   | Yes             | SX1262 LoRa link, telecommand handling, beacon.              |
-| `PAYLOAD` | Yes             | VGA camera capture over UART4.                               |
-| `OBC`     | No              | State machine implemented, marked "to be reworked".          |
-| `ADCS`    | No              | Task skeleton only; the algorithm bodies are still comments. |
-| `EPS`     | No              | Battery state machine drafted, sensor reads not wired.       |
-| `RFI`     | No              | RFI payload; driver code exists, task disabled.              |
-| `sTIM`    | No              | Duty-cycle scheduler that suspends/resumes subsystem tasks.  |
-
-Two things in `main()` are worth knowing before you touch it:
-
-- `vTaskStartScheduler()` at `Core/Src/main.c:158` never returns, so the CMSIS-v1 `defaultTask`
-  created below it is dead code left over from the CubeMX template.
-- Re-generating code from `pocat-sw.ioc` rewrites `main.c`. Keep every hand-written line inside the
-  `/* USER CODE BEGIN ... */` / `/* USER CODE END ... */` markers or it will be lost.
+Code from the previous STM32CubeIDE-based version that has not been ported yet (SGP4/IGRF ADCS
+algorithms, VGA camera driver, RFI payload, old COMMS and OBC) is kept under `reference/` for
+consultation. It is **not** compiled.
 
 ## Hardware
 
-| Item            | Value                                                            |
-|-----------------|------------------------------------------------------------------|
-| MCU             | STM32L476RGT3, LQFP64                                             |
-| Clock           | 80 MHz SYSCLK (HSI 16 MHz → PLL ×10 / ÷2), LSI for the RTC        |
-| HAL / firmware  | STM32Cube FW_L4 V1.17.1                                           |
-| RTOS            | FreeRTOS via CMSIS-OS v1, 73 000-byte heap, 9 priority levels     |
-| Radio           | Semtech SX1262 on `SPI2` (PB12–PB15)                              |
-| Camera payload  | UART4 (PC10/PC11) with circular DMA on RX                         |
-| RFI payload     | `ADC1` sampling + `DAC1` VCO tuning (5600–7000 MHz sweep)         |
-| Sensor bus      | `I2C1` (PB6/PB7)                                                  |
-| Timebase        | `TIM2` for the HAL tick; `TIM5/7/16/17` for application timing    |
-| Debug           | SWD on PA13/PA14 (ST-Link V2)                                     |
+| Item            | Value                                                                       |
+|-----------------|-----------------------------------------------------------------------------|
+| MCU             | STM32L476RGT, LQFP64 (Cortex-M4F, 1 MB flash, 128 KB SRAM)                  |
+| Clock           | 80 MHz (HSI 16 MHz + PLL) in nominal; 8 MHz / 2 MHz (MSI) in low-power states; LSI for RTC and IWDG |
+| HAL             | STM32Cube HAL for STM32L4xx (`external/STM32L4xx_HAL_Driver`)                |
+| RTOS            | FreeRTOS (CMSIS-RTOS v2 wrapper), `heap_4`, 48 KB heap, 1 kHz tick          |
+| Radio           | Semtech SX1262 via [RadioLib](https://github.com/jgromes/RadioLib) on `SPI2` (PB13–PB15), NSS PB12, BUSY PA8, DIO1 PA10, RESET PC9 |
+| Debug console   | `UART4` (PC10 TX / PC11 RX), 115200 8N1                                     |
+| Timers          | SysTick (HAL + FreeRTOS tick), `TIM5` (µs timing), `TIM2` (RadioLib tone, probably unused) |
+| Other           | `IWDG` hardware watchdog, `RTC` (Unix time), `ADC1` (internal temperature)  |
+| Debug probe     | SWD on PA13/PA14 (ST-Link V2)                                               |
 
-The authoritative pin configuration is `pocat-sw.ioc` — open it in STM32CubeIDE rather than editing
-the generated initialisation code by hand.
+Peripheral initialisation is hand-written in `src/utils/periph.c` (no `.ioc` / CubeMX
+regeneration). Peripherals whose timing depends on the system clock (SPI2, ADC1, TIM5) are
+reconfigured by `periph_reconfigure_for_freq()` when the OBC changes the clock.
 
 ## Software architecture
 
+### Boot sequence
+
+`main()` (`src/core/main.c`):
+
+1. `HAL_Init()`.
+2. Reads the last OBC state from flash (`CURRENT_STATE_ADDR`); falls back to `BOOT` if invalid.
+3. Configures the system clock for that state (`freq_for_state()`) and initialises peripherals.
+4. Initialises the debug log and the RTC time module, prints the boot banner.
+5. Creates **only the OBC task** and starts the scheduler.
+
+The OBC task then creates the OBDH request queue, sets up health monitoring and the IWDG, and creates
+every subsystem task — running or paused depending on the boot state (`state_machine_boot()`).
+
 ### Task table
 
-Stack sizes and priorities are defined in `Subsystems/OBC/Inc/obc.h`. Higher number = higher
-priority.
+Stack sizes (in words) and priorities are defined in `include/subsystems/obc/obc.h`. Higher number =
+higher priority.
 
-| Task      | Priority | Stack (words) | Entry point                        |
-|-----------|----------|---------------|------------------------------------|
-| `sTIM`    | 8        | 1000          | `sTIM_Task` (`main.c`)             |
-| Daemon    | 7        | 500           | FreeRTOS timer service task        |
-| `FLASH`   | 6        | 9000          | `FLASH_Task` (`main.c`)            |
-| `PAYLOAD` | 5        | 4000          | `PAYLOAD_Task` → `camerav2.c`      |
-| `ADCS`    | 4        | 250           | `ADCS_Task` (`main.c`)             |
-| `EPS`     | 3        | 250           | `EPS_Task` (`main.c`)              |
-| `OBC`     | 2        | 1000          | `OBC_Task` → `obc.c`               |
-| `COMMS`   | 1        | 3000          | `COMMS_Task` → `COMMS_StateMachine`|
+| Task          | Priority | Stack | Entry point                                         |
+|---------------|----------|-------|-----------------------------------------------------|
+| `OBC`         | 6        | 1024  | `obc_task` (`src/subsystems/obc/obc.c`)              |
+| `OBDH`        | 5        | 1024  | `obdh_task` (`src/subsystems/obdh/obdh.c`)           |
+| `COMMS`       | 4        | 1024  | `comms_task` (`src/subsystems/comms/comms.c`)        |
+| `TRANSCEIVER` | 4        | 1024  | `transceiver_task` (`src/subsystems/transceiver/transceiver.c`) |
+| `BEACON`      | 4        | 512   | `beacon_task` (`src/subsystems/comms/beacon.c`)      |
+| `EPS`         | 3        | 512   | `eps_task` (`src/subsystems/eps/eps.c`)              |
+| `ADCS`        | 2        | 1024  | `adcs_task` (`src/subsystems/adcs/adcs.c`)           |
+| `PAYLOAD`     | 1        | 512   | `payload_task` (`src/subsystems/payloads/payload.c`) |
 
-**Duty cycling.** `sTIM_Task` owns one software timer per subsystem. When a timer fires it flips the
-task between its active and suspended period (both 3000 ms by default, `obc.h:85`), suspends or
-resumes the task, and re-arms the timer. This keeps average power draw down without giving each
-subsystem its own sleep logic.
+Subsystem tasks are registered in the table in `src/subsystems/obc/task_management.c`; the
+`TM_TASK_*` bits in `task_management.h` must stay in the same order.
 
-**OBC state machine.** `OBC_Task` reads the persisted state from `CURRENT_STATE_ADDR` and dispatches
-to `OBC_Nominal`, `OBC_Contingency`, `OBC_Sunsafe` or `OBC_Survival`. Transitions are driven by the
-battery level evaluated in `EPS_Task` and by ground telecommands received through COMMS.
+### OBC state machine
 
-**COMMS state machine.** `COMMS_StateMachine` (`Subsystems/COMMS/comms.c:101`) cycles through
-`STARTUP → SLEEP → STDBY → RX → TX`. The link is LoRa at 868 MHz, SF11, CR 4/5, 125 kHz bandwidth,
-18 dBm, with optional Channel Activity Detection to avoid keeping the receiver on. Telecommands are
-enumerated as `telecommandIDS` in `Subsystems/COMMS/Inc/comms.h` and cover state transitions,
-configuration uploads, payload scheduling, downlink control and reboots.
+States are defined in `include/subsystems/obc/state_machine.h` and handled in
+`src/subsystems/obc/state_machine.c`:
 
-> `COMMS_DEBUG_MODE` is set to `1` in `comms.c`. That forces continuous reception and disables the
-> sleep path — set it to `0` for flight-representative power behaviour.
+| State       | Clock  | Running tasks                                                    |
+|-------------|--------|------------------------------------------------------------------|
+| `BOOT`      | 80 MHz | All                                                              |
+| `NM` (nominal)      | 80 MHz | All                                                      |
+| `CM` (contingency)  | 80 MHz | All except `PAYLOAD`                                     |
+| `SSM` (sun-safe)    | 8 MHz  | `EPS`, `COMMS`, `OBDH`, `TRANSCEIVER`, `BEACON`          |
+| `SM` (survival)     | 2 MHz  | `EPS`, `COMMS`, `OBDH`, `TRANSCEIVER`                    |
+| `SAFE_HOLD` | 80 MHz | All (placeholder)                                                |
+
+Transitions are requested by sending the OBC task an `N_OBC_EXIT_STATE_TO_*` notification.
+`change_state()` then saves the previous state, pauses the old state's tasks, switches the clock and
+reconfigures peripherals if needed, resumes the new state's tasks, and persists the new state to
+flash so it survives a reset.
+
+### Task management and health monitoring
+
+- **Pause / resume.** Tasks are never suspended from outside. The OBC sends `N_TASK_PAUSE` /
+  `N_TASK_RESUME` and waits (up to 10 s) for each task to ACK through an event group. Every
+  subsystem task calls `tm_check_pause()` at the top of its loop; notifications received while
+  paused are deferred and processed after resuming.
+- **Software watchdog.** Each running task calls `health_kick(HEALTH_BIT_*)` periodically. The OBC
+  calls `health_check()` every loop; if a task missed its kick within the 5 s period it is deleted
+  and recreated (`tm_handle_health_faults()`). The hardware `IWDG` is refreshed only when a full
+  period passes with no faults. Paused tasks are excluded from the check.
 
 ### Inter-task communication
 
-Three mechanisms are used, each for a distinct purpose:
+- **Task notifications** (`include/utils/notifications.h`). Index 0 carries per-task command bits
+  named `N_<TARGET>_<ACTION>` (bits are reused independently per target task), plus the global
+  `N_TASK_PAUSE` / `N_TASK_RESUME`. Index 1 (`OBDH_NOTIFY_IDX`) is reserved for flash-operation
+  completion. Tasks read index 0 with `wait_for_notification()`.
+- **Event groups** (`include/utils/events.h`, `health.h`) — pause/resume ACK bits and health kicks.
+- **Queues**:
+  - `obdh_queue_handle` — flash read/write requests. **OBDH is the only task that touches flash at
+    runtime.** Other tasks call `OBDH_Read_Request()` / `OBDH_Write_Request()`
+    (`include/utils/flash.h`), which block until OBDH replies with the HAL status.
+  - `rx_queue` / `tx_queue` — air frames between `TRANSCEIVER` (link layer, only task that talks to
+    RadioLib) and `COMMS` (application layer).
 
-- **Task notifications** — 32 event bits defined in `CommonResources/Inc/notifications.h`, one bit
-  per command (`TAKEPHOTO_NOTI`, `DETUMBLING_NOTI`, `EPS_BATTERY_NOTI`, …). The header comments
-  record the intended sender and receiver for every bit.
-- **Event group** `xEventGroup` — blocking synchronisation flags such as
-  `COMMS_RXIRQFlag_EVENT`, `ADCS_POINTINGDONE_EVENT` and `PAYLOAD_TIMEFORPHOTO_EVENT`
-  (`Subsystems/OBC/Inc/obc.h:121`).
-- **Queue** `FLASH_Queue` — a 10-deep FIFO of `QueueData_t` descriptors (pointer, length, target
-  address, sender). `FLASH_Task` is the only writer to non-volatile memory; everything else calls
-  `Send_to_WFQueue()`. Payloads larger than 2000 bytes are split into 2000-byte chunks before being
-  written.
+### COMMS
+
+The link uses LoRa through RadioLib. The default configuration (`src/subsystems/comms/lora_cfg.c`)
+is 868 MHz, SF10, 125 kHz, CR 4/5, 18 dBm; it can be changed at runtime by telecommand with a
+staged commit and automatic revert if no valid frame is received afterwards.
+
+Frames follow the TT&C v2 protocol (`include/subsystems/comms/types.h`):
+
+- `frame.c` — frame encoding/decoding; `auth.c` — HMAC-SHA256 tag (truncated to 8 bytes) using the
+  pre-shared key from `psk.h` (generated by `build.sh`, see [Set the pre-shared key](#1-set-the-pre-shared-key)).
+- `tc_handler.c` — telecommand dispatch; `tm_builder.c` — telemetry frames; `beacon.c` — beacon.
+- `saw.c` — stop-and-wait link-layer ACKs; `arq.c` — ARQ sessions for bulk up/downlink;
+  `dedup.c` — duplicate-frame filtering; `cad.c` — channel activity detection; `timing.c` —
+  time-on-air based timeouts.
+
+Build with `./build.sh --mock` to replace the radio with a mock that prints TX frames and never
+receives (`src/utils/RadioLib/radiolib_wrapper_mock.c`).
 
 ### Non-volatile memory map
 
-Addresses live in `CommonResources/Inc/flash.h`. Application data starts at `0x0803_0000`, well
-above the code region:
+Data is stored in the MCU's internal flash. Addresses live in `include/utils/flash.h`; application
+data starts at `0x0803_0000`, above the code region:
 
 | Region                  | Base address  | Contents                                          |
 |-------------------------|---------------|---------------------------------------------------|
@@ -139,39 +182,51 @@ above the code region:
 | Time                    | `0x0803_0008` | Ground-set time and RTC-derived Unix time         |
 | Configuration           | `0x0803_0010` | ADCS gain, gyro resolution, photo and RFI config  |
 | TLE                     | `0x0803_0020` | Two 69-character TLE lines (138 bytes)            |
-| Calibration             | `0x0803_00AB` | Magnetometer matrix/offset, gyro polynomial       |
+| Calibration             | `0x0803_00AB` | Magnetometer matrix/offset, gyro polynomial, photodiodes |
 | Telemetry               | `0x0803_0100` | Temperatures, battery, gyro, magnetometer, photodiodes |
-| COMMS counters          | `0x0803_0200` | Packet/window/retransmission counters, timeout    |
-| EPS thresholds          | `0x0803_0800` | Nominal / contingency / sunsafe / survival levels  |
+| COMMS counters          | `0x0803_0200` | Packet/window/retransmission counters, timeout, boot time |
+| EPS thresholds          | `0x0803_0800` | Nominal / contingency / sunsafe / survival levels |
 | RFI config              | `0x0803_1000` | RFI sweep parameters                              |
 | Photo buffer            | `0x0804_0000` | Captured image                                    |
 | Telemetry history       | `0x080F_EFFF` | Ring of ~89 historical telemetry records          |
 
+Writes go through `Write_Flash()`, which does read-modify-erase-write on every 2 KB page touched,
+so even a 1-byte write erases a page. Keep writes infrequent.
+
 ## Repository layout
 
 ```
-├── Core/                 # CubeMX-generated: main.c, freertos.c, IT handlers, startup, HAL config
-├── Drivers/              # CubeMX-generated: STM32L4xx HAL + CMSIS
-├── Middlewares/          # FreeRTOS kernel
-├── Semtech/              # SX126x radio driver and its STM32 board-support layer
-├── CommonResources/      # Shared across subsystems
-│   ├── flash.c           #   non-volatile read/write and the memory map
-│   └── Inc/
-│       ├── definitions.h #   packed telemetry unions, subsystem/state enums
-│       └── notifications.h #  task-notification bit assignments
-├── Subsystems/
-│   ├── OBC/              # State machine, clock scaling, peripheral gating, software timers
-│   ├── COMMS/            # LoRa state machine, packet build/parse, telecommand dispatch
-│   ├── ADCS/             # SGP4 propagator, IGRF-13 magnetic model, detumbling helpers
-│   ├── VGA/              # camerav2.c — UART camera driver
-│   └── RFI/              # RFI detection payload (statistical / time / frequency algorithms)
-├── doc/                  # Coding conventions, license, images
-├── pocat-sw.ioc          # CubeMX pin and peripheral configuration — source of truth
-└── STM32L476RGTX_*.ld    # Linker scripts (flash and RAM targets)
+├── CMakeLists.txt        # Build definition
+├── build.sh              # Generate psk.h + configure + build  (see Getting started)
+├── flash.sh              # ELF → BIN + st-flash
+├── cmake/
+│   ├── toolchain.cmake   #   arm-none-eabi toolchain file
+│   ├── startup_stm32l476rgtx.s
+│   └── STM32L476RGTX_FLASH.ld / _RAM.ld   # linker scripts
+├── include/              # Headers, mirroring src/
+│   ├── core/             #   main.h, FreeRTOSConfig.h, stm32l4xx_hal_conf.h, IT handlers
+│   ├── subsystems/       #   one folder per subsystem
+│   └── utils/            #   shared helpers (flash, notifications, events, health, ...)
+├── src/
+│   ├── core/             # main.c, interrupt handlers, HAL MSP, syscalls, system init
+│   ├── subsystems/
+│   │   ├── obc/          #   OBC task, state machine, task management
+│   │   ├── obdh/         #   flash gatekeeper, telemetry history
+│   │   ├── comms/        #   TT&C v2 protocol, telecommands, beacon, ARQ
+│   │   ├── transceiver/  #   radio link-layer task
+│   │   ├── eps/  adcs/  payloads/
+│   └── utils/            # clock switching, peripherals, flash, health, RTC time, log, RadioLib glue
+├── external/             # Third-party, compiled as-is: STM32 HAL, CMSIS, FreeRTOS, RadioLib
+├── reference/            # Legacy code from the CubeIDE version, NOT compiled
+└── docs/Doxyfile         # Doxygen configuration
 ```
 
-Each subsystem directory follows the same pattern: a `<subsystem>.c` entry file, an `Inc/` folder
-with its headers, and any supporting libraries alongside.
+Each subsystem has `src/subsystems/<name>/<name>.c` with its task entry point and
+`include/subsystems/<name>/<name>.h`. CMake globs `src/core/*.c`, `src/utils/*.c` and
+`src/subsystems/*/*.c`, so new files in those folders are picked up automatically — re-run
+`./build.sh --clean` after adding one so CMake re-globs.
+
+Generate the API documentation with `doxygen docs/Doxyfile` (output in `docs/html/`, git-ignored).
 
 The `build/` folder appears after the first build and is git-ignored — do not commit it.
 
@@ -309,8 +364,6 @@ arm-none-eabi-gdb build/pocat_lektron_sw.elf   # terminal 2 (or gdb-multiarch)
 
 Branch from `main` — either from the GitHub web UI or locally:
 
-![Creating a branch from the GitHub web UI](doc/img/create_branch.png)
-
 ```bash
 git branch -a                   # list local and remote branches
 git switch <branch-name>        # move to an existing branch
@@ -326,63 +379,61 @@ Open a pull request against `main` when the branch is ready for review.
 
 ## Debugging tips
 
-### `printf` to the SWV console
+### `printf` output
 
-Add a `_write` retarget inside the user-code section of `main.c`:
-
-```c
-/* USER CODE BEGIN 4 */
-int _write(int file, char *ptr, int len)
-{
-    int DataIdx;
-    for (DataIdx = 0; DataIdx < len; DataIdx++)
-    {
-        ITM_SendChar(*ptr++);
-    }
-    return len;
-}
-/* USER CODE END 4 */
-```
-
-Then in the IDE: **Window → Show View → SWV → SWV ITM Data Console → Configure trace**, enable
-port 0, and press the red record button. `printf("Hi, Lektron team");` now reaches the console.
-
-Note that SWV requires the correct core clock (80 MHz) in the debug configuration, and that the
-committed launch file has SWV disabled by default.
+`printf` is already retargeted to `UART4` at 115200 8N1 by `_write()` in `src/utils/log.c`, guarded
+by a mutex once the scheduler is running. Just call `printf(...)` and open the serial port (see
+[See the output](#5-see-the-output)). Use `\r\n` line endings so serial terminals display lines
+correctly.
 
 ### Printing floats
 
-Newlib's reduced `printf` omits float formatting, so this fails silently or raises:
-
-```
-The float formatting support is not enabled, check your MCU Settings from
-"Project Properties > C/C++ Build > Settings > Tool Settings",
-or add manually "-u _printf_float" in linker flags.
-```
-
-Either format into a buffer first:
+The project links against newlib-nano (`--specs=nano.specs`), whose `printf` omits float
+formatting: `%f` prints nothing. Either print scaled integers:
 
 ```c
-snprintf(temperature_buff, sizeof(temperature_buff), "Temperature: %.2f", real_temperature);
+printf("Temperature: %d.%02d\r\n", (int)t, (int)(t * 100) % 100);
 ```
 
-or enable float support under **Project → Properties → C/C++ Build → Settings → Tool Settings →
-MCU GCC Linker → Miscellaneous → Other flags**, adding `-u _printf_float`. Be aware this pulls in a
-few kB of extra code.
+or enable float support by adding `-u _printf_float` to `target_link_options` in
+`CMakeLists.txt`. Be aware this pulls in several kB of extra code and uses more stack in the calling
+task.
+
+### Stepping through code
+
+See [Debugging with GDB](#debugging-with-gdb-optional). `st-util` is not FreeRTOS-aware, so
+`info threads` shows a single thread; use `print pxCurrentTCB->pcTaskName` to see which task is
+running. `load` reflashes without leaving GDB.
+
+### Common problems
+
+| Symptom | Likely cause |
+|---------|--------------|
+| `build.sh` stops with `POCAT_PSK is not set` | Export the key, see [Set the pre-shared key](#1-set-the-pre-shared-key). |
+| Frames rejected by the ground station | Satellite and ground station built with different PSKs. |
+| Board resets every few seconds | A task stopped calling `health_kick()` (blocked or stuck), so the IWDG is not refreshed. Check the UART log for `task reset due to health check`. |
+| `tm: PAUSE ACK timeout` in the log | A task's loop is not calling `tm_check_pause()` or is blocked longer than 10 s. |
+| Odd behaviour after reflashing | Persisted state in flash from a previous run (e.g. boot state). Run `st-flash erase` and flash again. |
 
 ## Coding conventions
 
-The project follows the [GNU C coding standards](https://www.gnu.org/prep/standards/html_node/Writing-C.html),
-summarised with project-specific notes in [`doc/CodingConventions.md`](doc/CodingConventions.md).
+The project follows the [GNU C coding standards](https://www.gnu.org/prep/standards/html_node/Writing-C.html).
+In practice:
+
+- Document every public function in its header with Doxygen (`@brief`, `@param`, `@return`).
+- Notification bits: `N_<TARGET>_<ACTION>` in `notifications.h`.
+- Every subsystem task loop must call `tm_check_pause()` and `health_kick()`.
+- Never call `Write_Flash()` / `Read_Flash()` from a task: use `OBDH_Write_Request()` /
+  `OBDH_Read_Request()`.
 
 ## License
 
 This project was developed at the Nano-Satellite and Payload Laboratory (NanoSat Lab), Universitat
 Politècnica de Catalunya — UPC BarcelonaTech.
 
-Released under the **GNU GPL v3**; see [`doc/LICENSE`](doc/LICENSE).
+Released under the **GNU GPL v3**.
 
 Third-party components keep their own licenses: the STM32 HAL, CMSIS and CubeMX-generated code are
-BSD-3-Clause (STMicroelectronics, see the `LICENSE` files under `Drivers/`), FreeRTOS is MIT
-(`Middlewares/Third_Party/FreeRTOS/Source/LICENSE`), and the SX126x driver is Revised BSD
-(© 2013–2017 Semtech, per the file headers in `Semtech/`).
+BSD-3-Clause / Apache-2.0 (STMicroelectronics, see `external/STM32L4xx_HAL_Driver/LICENSE.txt` and
+`external/CMSIS/LICENSE.txt`), FreeRTOS is MIT (`external/FreeRTOS/Source/LICENSE`), and
+[RadioLib](https://github.com/jgromes/RadioLib) is MIT.
