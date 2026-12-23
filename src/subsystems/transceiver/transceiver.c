@@ -18,11 +18,14 @@
 #include <stdio.h>
 
 #define RADIO_RETRY_MS  2000u    /* between two attempts to start the radio */
+#define RX_REARM_MS     30000u   /* an idle receiver is restarted this often, in case an interrupt was lost; the beacon does it as often */
 
 _Static_assert(AIR_ACK_FRAME_LEN <= DEDUP_ACK_MAX, "the dedup ring must keep a whole ACK");
 
 static DedupRing_t s_dedup;
 static bool s_lora_cfg_ready = false;   /**< Set once per boot: a task restarted by the health monitor keeps the LoRa config the ground set. */
+static bool s_rx_armed;                 /**< The receiver runs, and the radio has not been used for anything else since. */
+static TickType_t s_rx_armed_at;        /**< When it was started. */
 
 /**
  * @brief Starts the radio with the active LoRa config, trying until it answers.
@@ -45,6 +48,13 @@ static void start_radio(void)
     RadioLib_SetIrqTask(xTaskGetCurrentTaskHandle());
 }
 
+/** @brief Starts the receiver. If the radio refuses, the next pass of the main loop tries again. */
+static void arm_receiver(void)
+{
+    s_rx_armed    = (RadioLib_StartReceive(lora_cfg_active_preamble()) == RADIOLIB_ERR_NONE);
+    s_rx_armed_at = xTaskGetTickCount();
+}
+
 void transceiver_task(void *pv_parameters)
 {
     (void)pv_parameters;
@@ -56,7 +66,7 @@ void transceiver_task(void *pv_parameters)
     }
 
     start_radio();
-    RadioLib_StartReceive(lora_cfg_active_preamble());
+    arm_receiver();
 
     for (;;) {
         uint32_t notif = 0;
@@ -67,6 +77,7 @@ void transceiver_task(void *pv_parameters)
                         &notif, pdMS_TO_TICKS(1000));
 
         if (tm_check_pause(notif, NULL)) {
+            s_rx_armed = false;   /* a frame received while paused leaves the radio in standby */
             continue;
         }
 
@@ -74,6 +85,11 @@ void transceiver_task(void *pv_parameters)
          * be after this task, and makes new ones when it is restarted. */
         QueueHandle_t rx_q = comms_get_rx_queue();
         QueueHandle_t tx_q = comms_get_tx_queue();
+
+        if (notif & (N_TRANSCEIVER_RADIO_IRQ_BIT | N_TRANSCEIVER_TX_READY_BIT |
+                     N_TRANSCEIVER_ARQ_DL_BIT)) {
+            s_rx_armed = false;   /* everything below uses the radio */
+        }
 
         if (notif & N_TRANSCEIVER_RADIO_IRQ_BIT) {
             uint32_t irq = RadioLib_GetIrqFlags();
@@ -104,7 +120,6 @@ void transceiver_task(void *pv_parameters)
                                             &cached_ack, &cached_len)) {
                                 /* Retransmit the cached ACK/NACK */
                                 radio_link_transmit(cached_ack, cached_len);
-                                RadioLib_StartReceive(lora_cfg_active_preamble());
                                 goto next_event;
                             }
 
@@ -156,9 +171,15 @@ next_event:
         /* §9.1: between RX/TX cycles, apply any pending LoRa config commit
          * or auto-revert. lora_cfg_tick() owns the SPI swap so we just
          * re-arm RX with the (potentially new) preamble. */
-        (void)lora_cfg_tick();
+        if (lora_cfg_tick()) {
+            s_rx_armed = false;
+        }
 
-        RadioLib_StartReceive(lora_cfg_active_preamble());
+        /* Restarting the receiver loses the frame it is receiving, so an idle
+         * pass through this loop leaves it alone. */
+        if (!s_rx_armed || xTaskGetTickCount() - s_rx_armed_at >= pdMS_TO_TICKS(RX_REARM_MS)) {
+            arm_receiver();
+        }
         health_kick(HEALTH_BIT_TRANSCEIVER);
     }
 }

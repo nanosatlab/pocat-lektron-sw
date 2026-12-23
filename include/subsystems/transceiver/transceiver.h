@@ -5,13 +5,15 @@
  * Handles all RadioLib hardware operations (RX/TX) driven by DIO1 hardware
  * interrupts, plus link-layer reliability:
  *
- * - On RX_DONE: reads packet, deinterleaves. If it is an ACK, consumes it
- *   internally (ARQ matching). Otherwise, auto-sends a link-layer ACK and
- *   forwards the data packet to comms_task via rx_queue.
- * - On TX_READY: drains tx_queue, interleaves and transmits each packet.
- *   For packets with needs_ack set, performs inline ARQ (send → wait for
- *   ACK → retry on timeout, up to ARQ_MAX_RETRIES).
- * - Always returns to RX mode when idle.
+ * - On RX_DONE: reads and authenticates the frame, sends a link-layer ACK if
+ *   it asks for one, and passes it on to comms_task via rx_queue. ACK and
+ *   NACK frames are not passed on.
+ * - On TX_READY: drains tx_queue. A frame with needs_ack set goes through
+ *   stop-and-wait (saw.c); the others are sent once.
+ * - On ARQ_DL: runs a downlink session (arq.c).
+ * - Otherwise the receiver runs undisturbed: it is restarted after the radio
+ *   has been used, after a LoRa config change, and every 30 s when idle.
+ * - A radio that does not start is tried again every 2 s.
  */
 
 #pragma once
