@@ -2,12 +2,11 @@
  * @file notifications.h
  * @brief Inter-task notification bit definitions.
  *
- * Each task has an array of notification slots; two are used:
- *   index 0 — general signalling. Per-task bitmask (eSetBits), read by
- *             wait_for_notification(). A bit's meaning is per task, so the
- *             N_<TARGET>_* groups below reuse low bits independently.
- *   index 1 — OBDH flash completion (OBDH_NOTIFY_IDX): the HAL status as a
- *             whole value (eSetValueWithOverwrite).
+ * Each task has one notification slot (index 0), for general signalling: a
+ * per-task bitmask (eSetBits), read by wait_for_notification(). A bit's
+ * meaning is per task, so the N_<TARGET>_* groups below reuse low bits
+ * independently. OBDH answers its requests through answer queues, never
+ * through notifications (obdh.h).
  *
  * Naming convention: N_<TARGET>_<ACTION>
  */
@@ -16,13 +15,6 @@
 
 #include <stdint.h>
 #include "FreeRTOS.h"   /* for TickType_t */
-
-/* ════════════════════════ Notification indices ═════════════════════════ */
-/* Index 0 carries every N_* bit and is read by wait_for_notification().
-   Index 1 is reserved for the OBDH flash round-trip, so a flash completion can
-   never collide with a task's own signalling. */
-#define OBDH_NOTIFY_IDX                    1u   /**< Flash completion; notification value = HAL status */
-
 
 /* ═══════════ Index 0 — GLOBAL notifications (sent to any task) ═══════════ */
 #define N_TASK_PAUSE                       (1u << 30)  /**< OBC requests task to quiesce and ACK */

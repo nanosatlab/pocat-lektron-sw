@@ -15,6 +15,9 @@
 #include "event_groups.h"
 #include <stdint.h>
 
+/** @brief Period of health_check(): a task that does not report within it is restarted. */
+#define HEALTH_PERIOD_MS 5000u
+
 /**
  * @brief Health monitoring bit flags for each subsystem.
  *

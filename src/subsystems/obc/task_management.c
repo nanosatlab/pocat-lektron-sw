@@ -24,6 +24,7 @@
 #include "health.h"
 #include "flash.h"
 #include "notifications.h"
+#include "main.h"
 #include <stdio.h>
 
 #define TM_PAUSE_ACK_TIMEOUT_MS 10000u
@@ -31,8 +32,10 @@
 /* ---- Task table ---- */
 
 /*
- * Table is indexed directly by bit position: TM_TASK_X = (1u << idx).
- * Entry order MUST match the TM_TASK_* bit definitions in task_management.h.
+ * One row per task, at its TM_IDX_* index (task_management.h). Each row's
+ * designator [TM_IDX_X] places it, so the order of the lines does not matter,
+ * and TM_TASK_X = (1u << TM_IDX_X) always selects the row of task X. A row
+ * left out would stay all zeros: test_task_management checks every row.
  */
 typedef struct {
     TaskHandle_t     handle;
@@ -46,16 +49,18 @@ typedef struct {
 } TaskEntry_t;
 
 static TaskEntry_t task_table[] = {
-    /* idx 0 = TM_TASK_PAYLOAD     */ { NULL, payload_task,     "PAYLOAD",     PAYLOAD_STACK_SIZE,     PAYLOAD_PRIORITY,     HEALTH_BIT_PAYLOAD,     EV_PAYLOAD_ACK,     false },
-    /* idx 1 = TM_TASK_EPS         */ { NULL, eps_task,         "EPS",         EPS_STACK_SIZE,         EPS_PRIORITY,         HEALTH_BIT_EPS,         EV_EPS_ACK,         false },
-    /* idx 2 = TM_TASK_COMMS       */ { NULL, comms_task,       "COMMS",       COMMS_STACK_SIZE,       COMMS_PRIORITY,       HEALTH_BIT_COMMS,       EV_COMMS_ACK,       false },
-    /* idx 3 = TM_TASK_ADCS        */ { NULL, adcs_task,        "ADCS",        ADCS_STACK_SIZE,        ADCS_PRIORITY,        HEALTH_BIT_ADCS,        EV_ADCS_ACK,        false },
-    /* idx 4 = TM_TASK_OBDH        */ { NULL, obdh_task,        "OBDH",        OBDH_STACK_SIZE,        OBDH_PRIORITY,        HEALTH_BIT_OBDH,        EV_OBDH_ACK,        false },
-    /* idx 5 = TM_TASK_TRANSCEIVER */ { NULL, transceiver_task, "TRANSCEIVER", TRANSCEIVER_STACK_SIZE, TRANSCEIVER_PRIORITY, HEALTH_BIT_TRANSCEIVER, EV_TRANSCEIVER_ACK, false },
-    /* idx 6 = TM_TASK_BEACON      */ { NULL, beacon_task,      "BEACON",      BEACON_STACK_SIZE,      BEACON_PRIORITY,      HEALTH_BIT_BEACON,      EV_BEACON_ACK,      false },
+    [TM_IDX_PAYLOAD]     = { NULL, payload_task,     "PAYLOAD",     PAYLOAD_STACK_SIZE,     PAYLOAD_PRIORITY,     HEALTH_BIT_PAYLOAD,     EV_PAYLOAD_ACK,     false },
+    [TM_IDX_EPS]         = { NULL, eps_task,         "EPS",         EPS_STACK_SIZE,         EPS_PRIORITY,         HEALTH_BIT_EPS,         EV_EPS_ACK,         false },
+    [TM_IDX_COMMS]       = { NULL, comms_task,       "COMMS",       COMMS_STACK_SIZE,       COMMS_PRIORITY,       HEALTH_BIT_COMMS,       EV_COMMS_ACK,       false },
+    [TM_IDX_ADCS]        = { NULL, adcs_task,        "ADCS",        ADCS_STACK_SIZE,        ADCS_PRIORITY,        HEALTH_BIT_ADCS,        EV_ADCS_ACK,        false },
+    [TM_IDX_OBDH]        = { NULL, obdh_task,        "OBDH",        OBDH_STACK_SIZE,        OBDH_PRIORITY,        HEALTH_BIT_OBDH,        EV_OBDH_ACK,        false },
+    [TM_IDX_TRANSCEIVER] = { NULL, transceiver_task, "TRANSCEIVER", TRANSCEIVER_STACK_SIZE, TRANSCEIVER_PRIORITY, HEALTH_BIT_TRANSCEIVER, EV_TRANSCEIVER_ACK, false },
+    [TM_IDX_BEACON]      = { NULL, beacon_task,      "BEACON",      BEACON_STACK_SIZE,      BEACON_PRIORITY,      HEALTH_BIT_BEACON,      EV_BEACON_ACK,      false },
 };
 
 #define TASK_TABLE_SIZE (sizeof(task_table) / sizeof(task_table[0]))
+
+_Static_assert(TASK_TABLE_SIZE == TM_TASK_COUNT, "TM_TASK_COUNT must match the task table");
 
 static EventGroupHandle_t task_event_group_handle = NULL;
 
@@ -168,6 +173,18 @@ bool tm_check_pause(uint32_t notif, uint32_t *deferred)
     }
 
     return false;
+}
+
+int tm_current_index(void)
+{
+    TaskHandle_t self = xTaskGetCurrentTaskHandle();
+    /* A task outside the table has number 0, like PAYLOAD: the handle tells them apart. */
+    UBaseType_t idx = uxTaskGetTaskNumber(self);
+    if ((idx < TASK_TABLE_SIZE) && (task_table[idx].handle == self))
+        return (int)idx;
+    if (self == main_get_obc_handle())
+        return (int)TM_OBC_INDEX;
+    return -1;
 }
 
 TaskHandle_t tm_get_task_handle(uint32_t task_bit)

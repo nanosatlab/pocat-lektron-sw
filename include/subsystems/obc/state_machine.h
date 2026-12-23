@@ -12,7 +12,7 @@
 
 /* ---------- OBC state enum (§6.6) ---------- */
 typedef enum {
-    OBC_STATE_BOOT      = 0x00,
+    OBC_STATE_INIT      = 0x00,
     OBC_STATE_NM        = 0x01,
     OBC_STATE_CM        = 0x02,
     OBC_STATE_SSM       = 0x03,

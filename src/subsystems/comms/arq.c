@@ -63,28 +63,30 @@ static arq_session_t g_sess;
 #define ARQ_OBC_LOG_TOTAL_BYTES  8192u
 #define ARQ_OBC_LOG_SRC_WINDOW    256u   /* TELEMETRY_ADDR .. COUNT_PACKET_ADDR */
 
-static uint32_t dl_base_addr(transfer_type_t type)
-{
-    switch (type) {
-    case TRANSFER_HK_HISTORY:    return TELEMETRY_ADDR;
-    case TRANSFER_PAYLOAD_DATA:  return PHOTO_ADDR;
-    default:                     return TELEMETRY_ADDR; /* OBC_LOG: reuse telemetry area */
-    }
-}
+// TODO link to memory:
+// static uint32_t dl_base_addr(transfer_type_t type)
+// {
+//     switch (type) {
+//     case TRANSFER_HK_HISTORY:    return TELEMETRY_ADDR;
+//     case TRANSFER_PAYLOAD_DATA:  return PHOTO_ADDR;
+//     default:                     return TELEMETRY_ADDR; /* OBC_LOG: reuse telemetry area */
+//     }
+// }
 
 /* Flash address to read for one DL block. OBC_LOG wraps within
  * ARQ_OBC_LOG_SRC_WINDOW (repeating content) since its source bytes are a
  * placeholder, not a real per-block log buffer; other transfer types read
  * linearly as before. */
-static uint32_t dl_block_addr(transfer_type_t type, uint32_t base_addr,
-                              uint16_t block_idx, uint8_t block_size)
-{
-    uint32_t off = (uint32_t)block_idx * block_size;
-    if (type == TRANSFER_OBC_LOG) {
-        off %= ARQ_OBC_LOG_SRC_WINDOW;
-    }
-    return base_addr + off;
-}
+// TODO link to memory:
+// static uint32_t dl_block_addr(transfer_type_t type, uint32_t base_addr,
+//                               uint16_t block_idx, uint8_t block_size)
+// {
+//     uint32_t off = (uint32_t)block_idx * block_size;
+//     if (type == TRANSFER_OBC_LOG) {
+//         off %= ARQ_OBC_LOG_SRC_WINDOW;
+//     }
+//     return base_addr + off;
+// }
 
 /* Return total bytes for a DL session based on type and params. */
 static uint32_t dl_total_bytes(transfer_type_t type, const uint8_t *p, uint8_t plen)
@@ -114,23 +116,23 @@ static void ul_write_flash(transfer_type_t type, const uint8_t *data, uint32_t l
 
     switch (type) {
     case TRANSFER_TLE_UPLOAD:
-        obdh_write_request(TLE_ADDR, data, len);
+        // TODO link to memory: obdh_write_request(TLE_ADDR, data, len);
         if (adcs != NULL) {
             xTaskNotify(adcs, N_ADCS_NEW_TLE, eSetBits);
         }
-        printf("ARQ: TLE written %lu B\r\n", (unsigned long)len);
+        // TODO link to memory: printf("ARQ: TLE written %lu B\r\n", (unsigned long)len);
         break;
     case TRANSFER_ADCS_CALIBRATION:
-        obdh_write_request(CALIBRATION_ADDR, data, len);
+        // TODO link to memory: obdh_write_request(CALIBRATION_ADDR, data, len);
         if (adcs != NULL) {
             xTaskNotify(adcs, N_ADCS_NEW_CALIBRATION, eSetBits);
         }
-        printf("ARQ: ADCS cal written %lu B\r\n", (unsigned long)len);
+        // TODO link to memory: printf("ARQ: ADCS cal written %lu B\r\n", (unsigned long)len);
         break;
     case TRANSFER_FLIGHT_PARAMS:
         if (len > 8u) { len = 8u; }
-        obdh_write_request(RFI_CONFIG_ADDR, data, len);
-        printf("ARQ: flight params written %lu B\r\n", (unsigned long)len);
+        // TODO link to memory: obdh_write_request(RFI_CONFIG_ADDR, data, len);
+        // TODO link to memory: printf("ARQ: flight params written %lu B\r\n", (unsigned long)len);
         break;
     default:
         printf("ARQ: UL unknown type 0x%02x\r\n", (unsigned)type);
@@ -160,8 +162,8 @@ static void arq_send_data_block(transfer_type_t type, uint8_t session_id,
 {
     uint8_t block_data[ARQ_BLOCK_SIZE];
     memset(block_data, 0xFF, sizeof(block_data)); /* a refused read (outside the old map pages) sends erased-flash bytes */
-    obdh_read_old_request(dl_block_addr(type, base_addr, block_idx, block_size),
-                          block_data, actual_size);
+    // TODO link to memory: obdh_read_old_request(dl_block_addr(type, base_addr, block_idx, block_size),
+    //                                               block_data, actual_size);
 
     /* DATA payload: [SESSION_ID][BLOCK_INDEX_HI][BLOCK_INDEX_LO][data...] */
     uint8_t payload[3u + ARQ_BLOCK_SIZE];
@@ -586,7 +588,7 @@ void arq_run_dl(QueueHandle_t rx_q)
     const uint16_t total    = g_sess.total_blocks;
     const uint32_t tbytes   = g_sess.total_bytes;
     const transfer_type_t ttype = g_sess.transfer_type;
-    const uint32_t base_addr = dl_base_addr(ttype);
+    const uint32_t base_addr = 0u;   // TODO link to memory: dl_base_addr(ttype)
 
     /* WINDOW_TIMEOUT_MS = W × ToA(DATA_max) + ToA(DATA_ACK_max=12B) + 500 */
     uint32_t win_timeout = (uint32_t)wsz * lora_toa_ms(3u + bsize)
@@ -743,7 +745,7 @@ void arq_run_dl(QueueHandle_t rx_q)
         }
         uint8_t blk_buf[ARQ_BLOCK_SIZE];
         memset(blk_buf, 0xFF, sizeof(blk_buf)); /* same bytes as arq_send_data_block() sent */
-        obdh_read_old_request(dl_block_addr(ttype, base_addr, blk, bsize), blk_buf, actual);
+        // TODO link to memory: obdh_read_old_request(dl_block_addr(ttype, base_addr, blk, bsize), blk_buf, actual);
         crc = crc32_update(crc, blk_buf, actual);
         health_kick(HEALTH_BIT_TRANSCEIVER);
     }

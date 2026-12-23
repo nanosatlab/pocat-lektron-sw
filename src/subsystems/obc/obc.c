@@ -28,10 +28,6 @@
 #include "notifications.h"
 #include "time.h"
 
-//Variables que vaig fer servir per a la simulació, no verificats
-#define OBDH_QUEUE_LEN 10
-#define OBDH_ITEM_SIZE sizeof(obdh_request)
-
 /* ---- Private function prototypes ---- */
 
 static void setup_obc(obc_state_t currentState);
@@ -61,7 +57,7 @@ void obc_task(void *pv_parameters) {
 /**
  * @brief Initialize OBC task state.
  *
- * Creates the OBDH request queue, initializes the health monitoring module,
+ * Creates the OBDH request and answer queues, initializes the health monitoring module,
  * registers the independent watchdog handle, configures the health check
  * period, and creates each subsystem tasks in resumed or paused state according
  * to the current satellite operational mode.
@@ -71,16 +67,14 @@ void obc_task(void *pv_parameters) {
 static void setup_obc(obc_state_t currentState) {
 
     // 1. Create queues
-    obdh_queue_handle = xQueueCreate(OBDH_QUEUE_LEN, OBDH_ITEM_SIZE);
-
-    if (obdh_queue_handle == NULL) {
+    if (!obdh_queues_create()) {
         printf("ERROR: Could not create OBDH Queue\n");
         while(1);
     }
 
     health_init();
     health_register_iwdg(&hiwdg);
-    health_config(pdMS_TO_TICKS(5000));
+    health_config(pdMS_TO_TICKS(HEALTH_PERIOD_MS));
 
     // 2. Create subsystem tasks
     if (!state_machine_boot(currentState)) {
@@ -88,8 +82,8 @@ static void setup_obc(obc_state_t currentState) {
     }
 
     // 3. Persist the boot time so the beacon can report uptime as (now - boot).
-    uint32_t boot_time = time_get_unix();
-    obdh_write_request(BOOT_TIME_ADDR, (const uint8_t *)&boot_time, sizeof(boot_time));
+    // TODO link to memory: uint32_t boot_time = time_get_unix();
+    // TODO link to memory: obdh_write_request(BOOT_TIME_ADDR, (const uint8_t *)&boot_time, sizeof(boot_time));
 }
 
 

@@ -104,7 +104,7 @@ static uint32_t tasks_for_state(obc_state_t state)
  */
 static void change_state(obc_state_t *currentState, obc_state_t newState)
 {
-    obdh_write_request(PREVIOUS_STATE_ADDR, (uint8_t*)currentState, sizeof(obc_state_t));
+    // TODO link to memory: obdh_write_request(PREVIOUS_STATE_ADDR, (uint8_t*)currentState, sizeof(obc_state_t));
 
     uint32_t oldTasks = tasks_for_state(*currentState);
     uint32_t newTasks = tasks_for_state(newState);
@@ -122,5 +122,5 @@ static void change_state(obc_state_t *currentState, obc_state_t newState)
     tm_resume_tasks(newTasks);
 
     *currentState = newState;
-    obdh_write_request(CURRENT_STATE_ADDR, (uint8_t*)currentState, sizeof(obc_state_t));
+    // TODO link to memory: obdh_write_request(CURRENT_STATE_ADDR, (uint8_t*)currentState, sizeof(obc_state_t));
 }
