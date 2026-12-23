@@ -44,7 +44,9 @@ The goal of this campaign is to **define standards and report**: expectations co
 - **Regions**: `TT_REGION_*` masks. A suite lists the regions it may erase; the supervisor erases them (only pages that are not already blank) before and after the suite.
 - **Resources**: the image uses less RAM than the flight image (the real subsystem tasks are not linked). The worker and the OBC role have the stacks of the tasks they stand for; each `TT:CASE` line prints `heap_min=` (smallest free heap ever, bytes) and `stk_min=` (smallest free stack of the running role, words).
 
-## Build, flash, capture (Windows, PowerShell, from the repo root)
+## Build, flash, capture (from the repo root)
+
+### On Windows (PowerShell)
 
 ```powershell
 # 1. build the campaign image (all implemented suites; or -e POCAT_TT_SUITES=ring,flash_driver)
@@ -57,9 +59,32 @@ Copy-Item build_target_test\pocat_lektron_sw.bin D:\
 docker run --rm -v "${PWD}:/app" pocat-build-env bash build.sh --clean
 Copy-Item build\pocat_lektron_sw.bin D:\
 ```
-`build.sh` labels the image with the git short hash (plus `-dirty`) unless `POCAT_TT_TAG` is set; `POCAT_TT_SUITES` selects suites (an unknown or not yet implemented name is a CMake error). `tt_capture.ps1` exits 0 only for `TT:END result=PASS` with no unplanned reset, 1 for FAIL, 2 for an incomplete run (idle timeout 120 s by default, a non-recoverable `TT:FATAL`), 3 if the port cannot be opened; `-ReplayFile <log>` re-evaluates a saved log. A board that was powered before the capture started keeps printing `TT:SUMMARY`; lines before the first `TT:BEGIN` are ignored.
+`build.sh` labels the image with the git short hash (plus `-dirty`) unless `POCAT_TT_TAG` is set; `POCAT_TT_SUITES` selects suites (an unknown or not yet implemented name is a CMake error). `tt_capture.ps1` exits 0 only for `TT:END result=PASS` with no unplanned reset, 1 for FAIL, 2 for an incomplete run (idle timeout 240 s by default, a non-recoverable `TT:FATAL`), 3 if the port cannot be opened; `-ReplayFile <log>` re-evaluates a saved log. A board that was powered before the capture started keeps printing `TT:SUMMARY`; lines before the first `TT:BEGIN` are ignored.
 
-The 2 MHz boot clock is used throughout, so timings are those of the slowest clock. The independent watchdog (about 32 s) is refreshed by the supervisor. **Estimated** run time of the whole campaign: 10 to 15 minutes, dominated by the ring suite (full-lap fills of the 64 KB region) and by three task-management cases that wait the 10 s pause timeout; this is an estimate, not a measurement.
+### On Linux
+
+Checked on Arch Linux on 2026-12-23. The steps are the same; [`tools/tt_capture.py`](../../tools/tt_capture.py) replaces the PowerShell script, with the same rules, CSV and exit codes, and needs only Python 3. Start the capture before the board is reset, because it waits for a `TT:BEGIN`:
+```bash
+# 1. build (or use the Docker command above); POCAT_PSK as for any build
+./build.sh --target-test --clean
+# 2. capture, in a second terminal; the ST-LINK port is usually /dev/ttyACM0
+python3 tools/tt_capture.py --port /dev/ttyACM0 --csv run.csv --log <date>_<tag>_<suites>.log
+# 3. flash and reset the board
+openocd -f board/st_nucleo_l4.cfg -c "program build_target_test/pocat_lektron_sw.elf verify reset exit"
+# 4. restore the flight firmware
+openocd -f board/st_nucleo_l4.cfg -c "program build/pocat_lektron_sw.elf verify reset exit"
+```
+A reset from OpenOCD (`-c "init; reset run; exit"`) drives the reset pin, so it starts a new run like the black button.
+
+Your user needs access to the ST-LINK and to its serial port. If `openocd` says `LIBUSB_ERROR_ACCESS`, or the port cannot be opened, create `/etc/udev/rules.d/70-stlink.rules` with these two lines (your group instead of `<group>`), run `sudo udevadm control --reload` and connect the board again:
+```
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0483", ATTR{idProduct}=="374b", MODE="0660", GROUP="<group>"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="374b", MODE="0660", GROUP="<group>"
+```
+
+### Clock and duration
+
+The 2 MHz boot clock is used throughout, so timings are those of the slowest clock. The independent watchdog (about 32 s) is refreshed by the supervisor. The whole campaign takes 5 min 50 s (measured on 2026-12-23), of which 3 minutes are the time limit of `ring.power_cut_during_an_append_that_erases_without_ecc_error`.
 
 ## Output protocol (TS-11; every line ends in `\r\n`)
 
@@ -127,7 +152,17 @@ No requirement text (FLS-*, TTC, SPF) is in this repository. These expectations 
 | Date | Tag | Suites | Totals | Log |
 |---|---|---|---|---|
 | (earlier image) | local | frame_kb1 | pass=12 fail=0 (reported by the bench operator, log not in the repo) | none |
-| not yet run | | frame_kb1, notifications, uptime, comms_frame, flash_driver, ring, task_management | not yet run | |
+| 2026-12-23 | d669f04 | frame_kb1, notifications, uptime, comms_frame, flash_driver, ring, task_management (101 cases) | pass=94 fail=7 blocked=0 unplanned_resets=0, result=FAIL. Two consecutive campaigns, the same result in every case | `20261223_d669f04_all_run1.log`, `20261223_d669f04_all_run2.log` (not in the repo) |
+
+### The 7 failures of 2026-12-23
+
+| Case | Why |
+|---|---|
+| `frame_kb1.sweep_len_x_buflen_spec`, `ring.blocks_read_back_by_sequence_number`, `ring.a_reload_continues_after_the_newest_block`, `ring.a_header_damaged_without_an_ecc_error_counts_as_blank`, `ring.power_cut_during_an_append_that_erases_without_ecc_error` | They ran out of time (TS-7). The board runs at 2 MHz, and there each `ring_read()` is slow because it checks the header of all 512 slots. Whether they pass with more time is not known yet |
+| `task_management.create_failure_returns_pdFAIL` | KI-9, by design |
+| `task_management.unresponsive_task_times_out_and_pause_returns` | An error in the test: the stub still answered. Fixed after these campaigns. The pause now waits its 10 s, but the case still fails: the call lasts 10.006 s, because `tm_pause_tasks()` prints a warning on the UART before it returns, and the tolerance is 1 ms (TS-4) |
+
+The slow search also shows in flight code: with 100 blocks stored, one telemetry-history download brought 17 blocks at 80 MHz and only 4 at 2 MHz (Init and Survival), where its 1 s limit runs out. All of them were correct.
 
 ## KB-1 before/after procedure
 

@@ -70,7 +70,7 @@ A separate test image, never flight software. These steps are for Windows (Power
 - Keep the logs outside `build_target_test\` (a rebuild can delete them).
 - Automated review: instead of PuTTY, `.\tools\tt_capture.ps1 -Port COMx -Csv <file>.csv -Log <file>.log` reads the same port, saves a CSV and exits 0 = PASS, 1 = FAIL, 2 = incomplete, 3 = port error. Only one program can hold the port: close PuTTY first.
 
-Batch 1 (101 cases: frame_kb1, notifications, uptime, comms_frame, flash_driver, ring, task_management) is built but **not yet run on the board**. Standard TS-1..TS-14, harness, output protocol, per-case lists and evidence: [on-target.md](../docs/testing/on-target.md). How the code fits together (call flow from `target_test_start()`, every file and wrapper, how to add a case): [on-target-code.md](../docs/testing/on-target-code.md).
+Batch 1 (101 cases: frame_kb1, notifications, uptime, comms_frame, flash_driver, ring, task_management) ran on the board on 2026-12-23: 94 pass, 7 fail ([why](../docs/testing/on-target.md#the-7-failures-of-2026-12-23)). Standard TS-1..TS-14, harness, output protocol, per-case lists and evidence: [on-target.md](../docs/testing/on-target.md). How the code fits together (call flow from `target_test_start()`, every file and wrapper, how to add a case): [on-target-code.md](../docs/testing/on-target-code.md).
 
 ---
 
