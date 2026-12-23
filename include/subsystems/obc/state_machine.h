@@ -29,7 +29,7 @@ ClockFreq_t freq_for_state(obc_state_t state);
 
 /**
  * @brief Create subsystem tasks with the correct running/paused configuration for the given state.
- * @param state Boot state read from flash.
+ * @param state State to boot in; OBC_STATE_INIT at every boot (main.c).
  * @return true on success, false if task creation failed.
  */
 bool state_machine_boot(obc_state_t state); // Todo: change name to something more descriptive or maybe simply create tasks in obc task? Revise.

@@ -39,7 +39,7 @@
 
 /**
  * @brief OBC FreeRTOS task entry point: runs the OBC state machine.
- * @param pv_parameters Task parameter provided by xTaskCreate(); currently unused.
+ * @param pv_parameters State to start in, as an obc_state_t; main() passes NULL, which is OBC_STATE_INIT.
  */
 void obc_task(void *pv_parameters);
 

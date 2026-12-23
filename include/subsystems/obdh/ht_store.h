@@ -9,8 +9,9 @@
  *   costs HT_SAMPLE_PERIOD_S seconds of credit; the credit grows by one second
  *   per second of uptime, up to HT_CREDIT_MAX_S, and is 0 at boot. So in any T
  *   seconds, resets included, at most 2 + T / HT_SAMPLE_PERIOD_S samples are
- *   stored, whatever the beacon period and the beacons sent on request. Beacons
- *   sent only by a timer of HT_SAMPLE_PERIOD_S or slower are all stored.
+ *   taken, whatever the beacon period and the beacons sent on request. Beacons
+ *   sent only by a timer of HT_SAMPLE_PERIOD_S or slower always have enough
+ *   credit.
  * - Blocks. A block starts with its first sample raw, then holds each later
  *   sample compressed with POCKET+ against the earlier ones. When a sample no
  *   longer fits, the block goes to the ring and the sample starts the next
@@ -18,8 +19,8 @@
  * - Ring. Each block takes one HT_SLOT_SIZE-byte slot of FLASH_REGION_HT; the
  *   oldest are overwritten page by page (ring.h).
  *
- * The block being filled is in RAM only: a power cut, or a restart of the
- * OBDH task, loses it.
+ * The block being filled is in RAM only: any reset or power cut, or a restart
+ * of the OBDH task, loses it.
  *
  * Block data, as ht_read_request() returns it:
  *
@@ -28,7 +29,7 @@
  *     20       uint8_t[len - 20]   compressed   The later samples, each compressed by POCKET+ to whole bytes, back to back
  *
  * The ground decompresses the samples in order from the first, with the
- * settings of safeStartPocket() (compression.h) and POCKET_PLUS_UPDATE_RATE,
+ * settings of safeStartPocket() (compression.h),
  * until it has used the block length. Each sample carries its own time: Unix
  * time in bytes 1 to 4 and uptime in bytes 15 to 18 of the beacon body (beacon.c).
  * @date 2026-11-21
@@ -43,14 +44,14 @@
 #include "FreeRTOS.h"
 #include "ring.h"
 
-#define HT_FORMAT                1u     /**< Format of the block data above; a history download sends it first. Not stored in flash: a new format needs FLASH_REGION_HT erased first. */
+#define HT_FORMAT                1u     /**< Format of the block data above; a history download must send it first. Not stored in flash: a new format needs FLASH_REGION_HT erased first. */
 #define HT_BEACON_SIZE           19u    /**< The beacon body as beacon.c builds it. */
 #define HT_PACKET_SIZE           20u    /**< One sample as POCKET+ takes it: the beacon body and a zero byte, whole 32-bit words. */
 #define HT_SLOT_SIZE             128u   /**< Ring slot. */
 #define HT_BLOCK_MAX             RING_DATA_MAX(HT_SLOT_SIZE)   /**< Most data in one block: 112 bytes. */
-#define HT_SAMPLE_PERIOD_S       30u    /**< Seconds of credit each stored sample costs; TBC. */
+#define HT_SAMPLE_PERIOD_S       30u    /**< Seconds of credit each sample costs; TBC. */
 #define HT_CREDIT_MAX_S          (2u * HT_SAMPLE_PERIOD_S)     /**< Where the credit stops growing: two samples' worth. */
-#define POCKET_PLUS_UPDATE_RATE  12u    /**< POCKET+ positive-mask update rate. The ground decoder must use the same value: it is not a block size. */
+#define POCKET_PLUS_UPDATE_RATE  12u    /**< Compressed samples from one POCKET+ positive-mask update to the next; not a block size. The ground does not need it: each sample carries its own mask changes. */
 
 /** @brief Telemetry history events since boot, for flash health telemetry. */
 typedef struct {
@@ -63,7 +64,7 @@ typedef struct {
 /* ---- Any task ---- */
 
 /**
- * @brief Gives a beacon to the telemetry history without waiting. Any task; the beacon task in practice.
+ * @brief Gives a beacon to the telemetry history without waiting. Any task of the task table, or the OBC task; from any other task the beacon is dropped and counted.
  * @details The OBDH task applies the credit, compresses the beacon and stores
  *          it later. A beacon that finds no room in the OBDH queue is dropped
  *          and counted.
@@ -81,9 +82,10 @@ void ht_beacon_post(const uint8_t beacon[HT_BEACON_SIZE]);
  * @param block Receives the block's data; room for HT_BLOCK_MAX bytes.
  * @param len Receives its length.
  * @param seq Receives its sequence number.
- * @param ticks_to_wait Block time; normally OBDH_REQUEST_WAIT (obdh_requests.h).
+ * @param ticks_to_wait Longest wait, in ticks; normally OBDH_REQUEST_WAIT (obdh_requests.h).
  * @return HAL_OK, which alone makes block, len and seq valid; HAL_ERROR if no
- *         such block is stored, or, with nothing sent, for a NULL argument;
+ *         such block is stored, or, with nothing sent, for a NULL argument or a
+ *         calling task that is neither in the task table nor the OBC task;
  *         HAL_BUSY if the request could not be queued; HAL_TIMEOUT if no answer
  *         came in time.
  */
@@ -94,7 +96,7 @@ HAL_StatusTypeDef ht_read_request(uint32_t from_seq, uint8_t block[HT_BLOCK_MAX]
  */
 ht_store_stats_t ht_store_stats(void);
 
-/* ---- OBDH task only: any other caller gets HAL_ERROR, with nothing done (obdh_is_caller()) ---- */
+/* ---- OBDH task, or main() before the scheduler starts: other callers get HAL_ERROR, with nothing done (obdh_is_caller()) ---- */
 
 /**
  * @brief Finds where the ring stands and drops the block being filled. The OBDH task calls it each time it starts.

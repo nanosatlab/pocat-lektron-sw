@@ -3,10 +3,10 @@
  * @brief Inter-task notification bit definitions.
  *
  * Each task has one notification slot (index 0), for general signalling: a
- * per-task bitmask (eSetBits), read by wait_for_notification(). A bit's
- * meaning is per task, so the N_<TARGET>_* groups below reuse low bits
- * independently. OBDH answers its requests through answer queues, never
- * through notifications (obdh.h).
+ * per-task bitmask (eSetBits), read with xTaskNotifyWait(), which most tasks
+ * call through wait_for_notification(). A bit's meaning is per task, so the
+ * N_<TARGET>_* groups below reuse low bits independently. OBDH answers its
+ * requests through answer queues, never through notifications (obdh.h).
  *
  * Naming convention: N_<TARGET>_<ACTION>
  */

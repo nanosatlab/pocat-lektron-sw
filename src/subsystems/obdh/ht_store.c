@@ -24,7 +24,7 @@ _Static_assert((HT_PACKET_SIZE % 4u) == 0u, "POCKET+ takes whole 32-bit words");
 _Static_assert(HT_BEACON_SIZE <= HT_PACKET_SIZE, "the beacon body must fit one sample");
 _Static_assert(HT_PACKET_SIZE <= HT_BLOCK_MAX, "a block must hold at least its first sample");
 /* safeStartPocket() does not check a packet against the size of its buffers; it fails for an update rate below its protection level, 1 */
-_Static_assert(HT_PACKET_SIZE <= P_P_MAX_PACKET_SIZE, "a sample must fit POCKET+'s buffers");
+_Static_assert(HT_PACKET_SIZE * 8u <= P_P_MAX_PACKET_SIZE, "a sample must fit POCKET+'s buffers: the delta buffers hold one entry per bit");
 _Static_assert(POCKET_PLUS_UPDATE_RATE >= 1u, "safeStartPocket() refuses an update rate below 1");
 
 static ring_t ring = { .config = { FLASH_REGION_HT, HT_SLOT_SIZE } };
@@ -122,7 +122,7 @@ HAL_StatusTypeDef ht_store_read(uint32_t from_seq, uint8_t block[HT_BLOCK_MAX], 
 /**
  * @brief Brings the credit up to now, then takes one sample's worth if it is there.
  * @param now_s Uptime in seconds; it never goes back.
- * @return true if a sample may be stored now.
+ * @return true if a sample may be taken now.
  */
 static bool take_credit(uint32_t now_s)
 {

@@ -62,7 +62,7 @@ void obc_task(void *pv_parameters) {
  * period, and creates each subsystem tasks in resumed or paused state according
  * to the current satellite operational mode.
  *
- * @param currentState Satellite state restored at boot.
+ * @param currentState State to start in; OBC_STATE_INIT at every boot.
  */
 static void setup_obc(obc_state_t currentState) {
 

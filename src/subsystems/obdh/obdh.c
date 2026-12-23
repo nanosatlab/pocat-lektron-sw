@@ -67,7 +67,8 @@ void obdh_task(void *pv_parameters) {
  * a flash operation, or between writing flash and updating RAM: the flash
  * interface is put back in a known state and the stores are loaded again from
  * flash before any request is served. The request it was serving gets no
- * answer, so its caller returns HAL_TIMEOUT.
+ * answer, so the request function returns HAL_TIMEOUT when its block time
+ * runs out: the operation may or may not have been done.
  */
 static void setup_obdh(void) {
     deferred_notifications = 0;
@@ -91,7 +92,8 @@ static void setup_obdh(void) {
  * While paused, OBDH sleeps until its next notification instead of polling:
  * polling would keep it running at its priority, and no lower-priority task
  * could run, not even to acknowledge its own pause. A notification other than
- * the resume is kept for later, and OBDH sleeps again.
+ * the resume is kept and OBDH sleeps again; nothing acts on it yet, so the
+ * clear telecommands (N_OBDH_CLEAR_*) have no effect, paused or not.
  */
 static void process_obdh(void) {
 
@@ -102,6 +104,7 @@ static void process_obdh(void) {
     while (tm_check_pause(notifications, &deferred_notifications))
         notifications = wait_for_notification(portMAX_DELAY);
 
+    // TODO: act on N_OBDH_CLEAR_*; nothing reads these bits yet
     notifications |= deferred_notifications;
     deferred_notifications = 0;
 

@@ -35,7 +35,8 @@
  * One row per task, at its TM_IDX_* index (task_management.h). Each row's
  * designator [TM_IDX_X] places it, so the order of the lines does not matter,
  * and TM_TASK_X = (1u << TM_IDX_X) always selects the row of task X. A row
- * left out would stay all zeros: test_task_management checks every row.
+ * left out would stay all zeros; the assertion below only notices when it is
+ * the last one.
  */
 typedef struct {
     TaskHandle_t     handle;

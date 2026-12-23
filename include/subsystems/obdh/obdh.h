@@ -19,11 +19,9 @@
 
 
 
-#define OBDH_TELEMETRY_PERIOD_MS 10000 //To be defined
-
 #define OBDH_QUEUE_LEN   10u                    /**< Entries the OBDH queue holds, requests and posts together. */
 #define OBDH_DATA_MAX    256u                   /**< Largest data a request carries or an answer returns. */
-#define OBDH_CLIENTS     (TM_TASK_COUNT + 1u)   /**< Tasks that may send requests: the task table, then the OBC task (TM_OBC_INDEX). */
+#define OBDH_CLIENTS     (TM_TASK_COUNT + 1u)   /**< Number of clients: one per row of the task table, then the OBC task (TM_OBC_INDEX). OBDH's own row counts, but OBDH must not send requests. */
 
 _Static_assert(OBDH_QUEUE_LEN > OBDH_CLIENTS, "posts may use only the entries beyond one per client");
 
@@ -41,7 +39,7 @@ typedef enum {
     HT_READ_BLOCK = 7        /**< Read the oldest telemetry-history block numbered seq or later with ht_store_read() (ht_read_request()). */
 } obdh_flash_op;
 
-/** @brief What a request asks for: everything in the queue entry but its data. */
+/** @brief What a queue entry asks for: everything but its data. */
 typedef struct {
     obdh_flash_op op;         // Operació: quin magatzem i què s'hi fa
     uint32_t number;          // Número de la petició: la resposta el retorna
@@ -52,7 +50,7 @@ typedef struct {
 } obdh_request_header;
 
 /**
- * @brief One entry of the OBDH request queue.
+ * @brief One entry of the OBDH queue: a request or a post.
  *
  * The data travels by copy, so nothing in the queue points into a client's
  * memory. OBDH answers on the client's answer queue, never through a task handle.
@@ -71,14 +69,14 @@ typedef struct {
     uint8_t data[OBDH_DATA_MAX];   // Lectures: les dades llegides
 } obdh_answer;
 
-/** @brief Queue used to send flash access requests to the OBDH task. */
+/** @brief Queue of the requests and posts sent to the OBDH task; each entry is an obdh_request. */
 extern QueueHandle_t obdh_queue_handle;
 
-/** @brief One-entry answer queue per client, indexed like OBDH_CLIENTS; created once, never deleted. */
+/** @brief One-entry answer queue per client, indexed by tm_current_index(); created once, never deleted. */
 extern QueueHandle_t obdh_answer_queues[OBDH_CLIENTS];
 
 /**
- * @brief Creates the request queue and the answer queues. The OBC task calls it once, before it creates any task.
+ * @brief Creates the OBDH queue and the answer queues. The OBC task calls it once, before it creates any task.
  * @return true if every queue was created.
  */
 bool obdh_queues_create(void);

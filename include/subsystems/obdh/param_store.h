@@ -2,7 +2,7 @@
  * @file param_store.h
  * @brief Parameter store: persistent values by ID, in two flash copies with a CRC on every record.
  * @details
- * Every value that must survive a reset or a power cut (mode, flags,
+ * Every value that must survive a reset or a power cut (flags,
  * configuration, TLE, calibration) is a parameter with a fixed ID and size,
  * listed in PARAM_TABLE. Any task reads a value from RAM with param_get() and
  * changes it with param_set_request() or param_reset_request(), which go
@@ -42,7 +42,7 @@
     X(0x04u, PARAM_POL_MASK,          1u, 0x00u)        /* TBD (proposed: all enabled) */ \
     X(0x05u, PARAM_STANDBY_DONE,      1u, 0x00u)        /* not done */ \
     /* EPS (electrical power system), IDs 0x20-0x3F. */ \
-    X(0x20u, PARAM_EPS_THRESHOLDS,    3u, 0x00u)        /* nominal, contingency, survival: TBD; size TBC */ \
+    X(0x20u, PARAM_EPS_THRESHOLDS,    3u, 0x00u)        /* nominal, contingency, sunsafe: TBD; size TBC */ \
     X(0x21u, PARAM_HEATER_AUTO,       1u, 0x00u)        /* TBD */ \
     /* COMMS (communications), IDs 0x40-0x5F. */ \
     X(0x40u, PARAM_COMMS_CONFIG,     21u, 0x00u)        /* TBD (proposed: built-in LoRa settings); size TBC */ \
@@ -92,10 +92,11 @@ HAL_StatusTypeDef param_get(param_id_t id, void *value, size_t size);
  * @param size Must equal the parameter's size in PARAM_TABLE.
  * @param ticks_to_wait Block time; normally OBDH_REQUEST_WAIT (obdh_requests.h).
  * @return HAL_OK if at least one copy holds the new value; HAL_ERROR if neither
- *         copy took it, or for an unknown ID, NULL value or wrong size (nothing
- *         sent); HAL_BUSY if the request could not be queued (nothing sent);
- *         HAL_TIMEOUT if no answer came in time. After HAL_ERROR or HAL_TIMEOUT
- *         the stored value is either the old or the new one.
+ *         copy took it, or for an unknown ID, NULL value, wrong size, or a
+ *         calling task that is neither in the task table nor the OBC task
+ *         (nothing sent); HAL_BUSY if the request could not be queued (nothing
+ *         sent); HAL_TIMEOUT if no answer came in time. After HAL_ERROR or
+ *         HAL_TIMEOUT the stored value is either the old or the new one.
  */
 HAL_StatusTypeDef param_set_request(param_id_t id, const void *value, size_t size, TickType_t ticks_to_wait);
 

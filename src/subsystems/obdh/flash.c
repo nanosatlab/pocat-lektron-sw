@@ -505,10 +505,14 @@ static HAL_StatusTypeDef copy_checked(uint8_t *data, uint32_t addr, uint32_t n_b
   * @details The correction interrupt calls it, and so do flash_ecc_init() and
   *          every read. Interrupts are off from reading FLASH_ECCR to clearing
   *          the flag, so no correction is counted twice.
+  *          We write ECCIE because it is rw. ECCC and ECCD are rc_w1
+  *          PRIMASK
+  *           - 0: No effect
+              - 1: Prevents the activation of all exceptions with configurable priority.
   */
 static void clear_ecc_correction(void)
 {
-  uint32_t primask = __get_PRIMASK();
+  uint32_t primask = __get_PRIMASK(); 
   __disable_irq();
 
   uint32_t eccr = FLASH->ECCR;
@@ -516,7 +520,7 @@ static void clear_ecc_correction(void)
   {
     ecc_last_corrected = ecc_address(eccr);
     ecc_corrections++;
-    FLASH->ECCR = (eccr & FLASH_ECCR_ECCIE) | FLASH_ECCR_ECCC;   // write 1 to clear ECCC only
+    FLASH->ECCR = (eccr & FLASH_ECCR_ECCIE) | FLASH_ECCR_ECCC;  
   }
 
   __set_PRIMASK(primask);
