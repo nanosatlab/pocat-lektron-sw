@@ -102,6 +102,8 @@ int air_decode(const uint8_t *buf, uint8_t buf_len, AirFrame_t *out)
     return 0;
 }
 
+_Static_assert(AIR_ACK_FRAME_LEN == AIR_FRAME_HDR + 3u + AUTH_TAG_LEN, "callers size their ACK buffers with it");
+
 uint8_t air_encode_ack(uint8_t *buf, uint8_t own_seq,
                        uint8_t ref_type, uint8_t ref_seq)
 {

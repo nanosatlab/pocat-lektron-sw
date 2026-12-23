@@ -342,13 +342,11 @@ void test_encode_accepts_242_rejects_243(void)
 
 /**
  * @brief An ACK frame is 16 bytes (5 header + 3 body + 8 tag) and carries the type and seq it acknowledges.
- * @details The body is [ref_type, ref_seq, 0]. This test passes, but it also
- * documents a bug elsewhere.
- * @bug KB-2 (test/README.md): src/subsystems/transceiver/transceiver.c:127
- * declares `uint8_t ack_buf[8]` and encodes an ACK into it, so every ACK
- * the satellite sends writes 8 bytes past the end of that stack buffer. The
- * transceiver can't be tested on the host yet, so this size check is the
- * evidence.
+ * @details The body is [ref_type, ref_seq, 0]. The transceiver sizes its ACK
+ * buffer with `AIR_ACK_FRAME_LEN`, so an ACK longer than that would write past
+ * the end of it.
+ * @note KB-2 regression test (test/README.md), fixed on 2026-12-23: the buffer
+ * was `ack_buf[8]`, and every ACK wrote 8 bytes past it.
  */
 void test_ack_frame_is_16_bytes(void)
 {
@@ -358,6 +356,7 @@ void test_ack_frame_is_16_bytes(void)
     uint8_t n = air_encode_ack(buf, 9, AIR_TC, 4);
 
     TEST_ASSERT_EQUAL_UINT8(16, n);
+    TEST_ASSERT_EQUAL_UINT8(AIR_ACK_FRAME_LEN, n);
     TEST_ASSERT_EQUAL_UINT8(AIR_FRAME_HDR + 3u + AUTH_TAG_LEN, n);
     TEST_ASSERT_EQUAL_INT(0, air_decode(buf, n, &out));
     TEST_ASSERT_EQUAL_UINT8(AIR_ACK, out.type);

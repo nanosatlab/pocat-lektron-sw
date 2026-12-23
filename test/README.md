@@ -81,7 +81,7 @@ Bugs found by the tests. Production code is not fixed from test work; the full h
 | ID | Where | Problem | Status |
 |---|---|---|---|
 | KB-1 | `comms/frame.c` `decode_raw()` | LEN 243..255 overflowed `AirFrame_t` before authentication | Fixed 2026-11-29 (`6007fca`); board 12/12 PASS |
-| KB-2 | `transceiver/transceiver.c:126` | `ack_buf[8]`, but `air_encode_ack()` writes 16 bytes: stack overflow on every ACK | **Open**, no failing test yet |
+| KB-2 | `transceiver/transceiver.c` | `ack_buf[8]`, but `air_encode_ack()` writes 16 bytes: stack overflow on every ACK | Fixed 2026-12-23 |
 | KB-3 | `obc/state_machine.c` | overlapping state writes in flash | Fixed 2026-11-21 |
 | KI-4 | `obc/task_management.c` `tm_check_pause()` | PAUSE + RESUME together left the task paused | Fixed 2026-11-12 |
 | KI-5 | `obdh/obdh.c` | paused OBDH busy-looped | Fixed 2026-11-12 |

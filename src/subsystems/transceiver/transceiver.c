@@ -19,6 +19,8 @@
 
 #define TX_DONE_TIMEOUT_MS  5000u
 
+_Static_assert(AIR_ACK_FRAME_LEN <= DEDUP_ACK_MAX, "the dedup ring must keep a whole ACK");
+
 static DedupRing_t s_dedup;
 
 static void transmit_and_wait(uint8_t *buf, uint8_t len)
@@ -102,7 +104,7 @@ void transceiver_task(void *pv_parameters)
                             }
 
                             /* Build and send fresh ACK (NACK for unknown type handled by comms) */
-                            uint8_t ack_buf[8];
+                            uint8_t ack_buf[AIR_ACK_FRAME_LEN];
                             uint8_t ack_len = air_encode_ack(ack_buf,
                                                              comms_next_seq(),
                                                              frame.type,
