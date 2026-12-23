@@ -400,8 +400,8 @@ static void case_paused_task_defers_other_notifications(tt_case_ctx_t *c)
  */
 static void case_unresponsive_task_times_out_and_pause_returns(tt_case_ctx_t *c)
 {
+    tt_stub_set_responsive(TM_IDX_EPS, false);   /* before it starts: a stub that is already waiting answers once more */
     create_all(c);
-    tt_stub_set_responsive(TM_IDX_EPS, false);
     uint32_t t0 = tt_now_us();
     uint32_t missing = tm_pause_tasks(TM_TASK_EPS | TM_TASK_COMMS);
     uint32_t dt = tt_now_us() - t0;

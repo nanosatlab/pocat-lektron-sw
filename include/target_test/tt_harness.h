@@ -190,7 +190,8 @@ bool tt_run_as_obc(tt_job_fn_t fn, void *arg, uint32_t timeout_ms);
 /**
  * @brief Whether the stub of a row answers the pause/resume protocol (default true).
  * @param row       Task table row (tm_task_index_t).
- * @param responsive false makes the stub ignore every notification (it only sleeps).
+ * @param responsive false makes the stub ignore every notification (it only sleeps). Set it before the tasks are
+ *                   created: a stub that is already waiting still answers the next notification.
  */
 void tt_stub_set_responsive(unsigned row, bool responsive);
 /** @brief OR of every notification value the stub of @p row has received since boot. */
