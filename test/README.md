@@ -86,10 +86,17 @@ Bugs found by the tests. Production code is not fixed from test work; the full h
 | KI-4 | `obc/task_management.c` `tm_check_pause()` | PAUSE + RESUME together left the task paused | Fixed 2026-11-12 |
 | KI-5 | `obdh/obdh.c` | paused OBDH busy-looped | Fixed 2026-11-12 |
 | KI-6 | `adcs/adcs.c` | private mode bits instead of `N_ADCS_DESIRED_STATE_*`: IDLE starts detumbling | **Open**, no test |
-| KI-7 | `utils/RadioLib/radiolib_wrapper_mock.c` | old API, `build.sh --mock` likely does not build | **Open**, not verified |
+| KI-7 | `utils/RadioLib/radiolib_wrapper_mock.c` | old API, `build.sh --mock` did not build | Fixed 2026-12-23 |
 | KI-8 | `comms/tc_handler.c` | TC length not checked before storing | Fixed 2026-11-21 |
 | KI-9 | `obc/task_management.c` `tm_create_tasks()` | returns -1, header says `pdFAIL` | **Open**; board case FAILs by design |
 | KI-10 | ring (was `ht_handling.c`) | sequence wrap picked the wrong oldest slot | Fixed 2026-11-21 |
 | KI-11 | ring (was `ht_handling.c`) | a bad page stopped history storage | Fixed 2026-11-21 |
 | KI-12 | `comms/comms.c` | paused COMMS busy-looped | Fixed in the code (`comms.c:62`), no test |
 | KI-13 | `comms/beacon.c` | a new timer at every beacon-task restart | Fixed 2026-11-24 |
+| KI-27 | `comms/lora_cfg.c` | radio at SF8, config table and timeouts at SF10 | Fixed 2026-12-23: SF8 everywhere |
+| KI-28 | `transceiver/transceiver.c`, `comms/saw.c`, `comms/arq.c` | the beacon could cut the frame on air | Fixed 2026-12-23 |
+| KI-29 | `comms/saw.c`, `transceiver/transceiver.c` | transceiver restarted while waiting for an ACK, LoRa config lost | Fixed 2026-12-23 |
+| KI-30 | `transceiver/transceiver.c` | queues of COMMS read only once: assert at boot, commands lost after a COMMS restart | Fixed 2026-12-23 |
+| KI-31 | `comms/tc_handler.c` | any frame, even a late ACK, ran as a telecommand | Fixed 2026-12-23 |
+| KI-32 | `transceiver/transceiver.c` | radio not starting: task deleted twice, crash | Fixed 2026-12-23: retried every 2 s, then a watchdog reset |
+| KI-33 | `transceiver/transceiver.c` | receiver restarted every second, long frames lost | Fixed 2026-12-23 |
