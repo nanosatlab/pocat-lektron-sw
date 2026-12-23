@@ -153,16 +153,20 @@ No requirement text (FLS-*, TTC, SPF) is in this repository. These expectations 
 |---|---|---|---|---|
 | (earlier image) | local | frame_kb1 | pass=12 fail=0 (reported by the bench operator, log not in the repo) | none |
 | 2026-12-23 | d669f04 | frame_kb1, notifications, uptime, comms_frame, flash_driver, ring, task_management (101 cases) | pass=94 fail=7 blocked=0 unplanned_resets=0, result=FAIL. Two consecutive campaigns, the same result in every case | `20261223_d669f04_all_run1.log`, `20261223_d669f04_all_run2.log` (not in the repo) |
+| 2026-12-23 | 875c06d-80MHz | the same, at 80 MHz (only for this run, `main()` started at `CLK_FREQ_80MHZ`) | pass=99 fail=2 blocked=0 unplanned_resets=0, result=FAIL. Two consecutive campaigns, the same result in every case | `20261223_875c06d-80MHz_all_run1.log`, `20261223_875c06d-80MHz_all_run2.log` (not in the repo) |
 
 ### The 7 failures of 2026-12-23
 
 | Case | Why |
 |---|---|
-| `frame_kb1.sweep_len_x_buflen_spec`, `ring.blocks_read_back_by_sequence_number`, `ring.a_reload_continues_after_the_newest_block`, `ring.a_header_damaged_without_an_ecc_error_counts_as_blank`, `ring.power_cut_during_an_append_that_erases_without_ecc_error` | They ran out of time (TS-7). The board runs at 2 MHz, and there each `ring_read()` is slow because it checks the header of all 512 slots. Whether they pass with more time is not known yet |
+| `frame_kb1.sweep_len_x_buflen_spec` (limit 15 s), `ring.blocks_read_back_by_sequence_number`, `ring.a_reload_continues_after_the_newest_block`, `ring.a_header_damaged_without_an_ecc_error_counts_as_blank` (limit 5 s) | They ran out of time (TS-7): the limits do not count the computing time at 2 MHz. With longer limits they pass, in 17.7 s, 5.8 s, 6.0 s and 5.9 s (log `diag.log`) |
+| `ring.power_cut_during_an_append_that_erases_without_ecc_error` (limit 180 s) | It also runs out of time, and not even 15 minutes are enough at 2 MHz. It reads the whole store twice after each of its 7 power cuts, and every `ring_read()` takes about 0.2 s because it checks the header of all 512 slots: some 24 minutes in all. At 80 MHz it passes in 52 s |
 | `task_management.create_failure_returns_pdFAIL` | KI-9, by design |
 | `task_management.unresponsive_task_times_out_and_pause_returns` | An error in the test: the stub still answered. Fixed after these campaigns. The pause now waits its 10 s, but the case still fails: the call lasts 10.006 s, because `tm_pause_tasks()` prints a warning on the UART before it returns, and the tolerance is 1 ms (TS-4) |
 
 The slow search also shows in flight code: with 100 blocks stored, one telemetry-history download brought 17 blocks at 80 MHz and only 4 at 2 MHz (Init and Survival), where its 1 s limit runs out. All of them were correct.
+
+At 80 MHz, the clock of Nominal, only the two `task_management` cases fail, and a campaign takes about 1 min 50 s. The pause then lasts 10.004 s. So the five time-outs come from the limits at 2 MHz, not from the code under test.
 
 ## KB-1 before/after procedure
 

@@ -13,7 +13,9 @@
  * - On ARQ_DL: runs a downlink session (arq.c).
  * - Otherwise the receiver runs undisturbed: it is restarted after the radio
  *   has been used, after a LoRa config change, and every 30 s when idle.
- * - A radio that does not start is tried again every 2 s.
+ * - A radio that does not start, or stops answering later on, is started
+ *   again every 2 s. After 10 minutes without a radio the watchdog resets the
+ *   board.
  */
 
 #pragma once
